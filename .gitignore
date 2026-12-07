@@ -50,3 +50,6 @@ next-env.d.ts
 # The versions in supabase/migrations/ carry placeholders on purpose; these
 # are the filled-in copies and must never be committed.
 /supabase/ready/
+
+# The Supabase export: every lead and the staff password hashes.
+supabase-export/
