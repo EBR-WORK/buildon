@@ -27,6 +27,26 @@ them are guards that REFUSE a write (a salesperson may not reassign someone
 else's lead). Those are not checks on the way in; they are invariants. They
 have to be re-implemented as invariants, not as `if (role === "admin")`.
 
+## Can Supabase be disconnected yet?
+
+No. Three things, in the order they bite:
+
+1. **The site is still writing to it.** The export is a snapshot taken on
+   2026-12-07. Every enquiry, every admin save and every translation since
+   then goes to Supabase and is not in it. Disconnecting means the forms and
+   the admin panel stop, not that they switch over.
+2. **There is nowhere for it to go.** No MySQL database, no API, no login.
+   Points 2, 3 and 4 have not started, and point 2 is waiting on the hosting
+   question below.
+3. **The files are out now, but they were not.** Until `export:storage` ran,
+   ten CVs existed only in a Supabase bucket — the rows carry a path, not a
+   file. That one is fixed; it is listed because it is the shape of what else
+   might be missed.
+
+The order is: stand the new side up, run the move against it, compare, switch,
+and only then remove the variables. Point 10's second half is last for this
+reason.
+
 ## The one open question
 
 The site is a static export — `output: "export"` in `next.config.ts`. Nothing
@@ -81,8 +101,14 @@ MySQL does not allow at all. The generator exits rather than emit one.
 - [ ] Every endpoint checks them; the guards refuse, they do not filter
 
 ### 5. File uploads
+- [x] **Files exported** (2026-12-07) — `npm run export:storage`, 19 files,
+      35.3 MB in `supabase-export/_files/`. Two buckets: `media` (8, public,
+      what the admin uploaded through the pickers) and `applications` (11,
+      private, the CVs). Paths kept exactly, so a row's `cv_path` still finds
+      its file after the move without rewriting a column. All 10 applications
+      that name a CV have one on disk.
 - [ ] Save to `UPLOADS_DIR`, store the path in MySQL
-- [ ] Move the existing bucket's files across
+- [ ] Serve them from the new host
 - [ ] Serve them, with the same URLs the pages already use where possible
 
 ### 6. Edge functions → API

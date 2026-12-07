@@ -26,7 +26,8 @@
     "i18n:fill": "node scripts/i18n-pages.mjs",
     "preview": "node scripts/preview.mjs",
     "export:supabase": "node scripts/export-supabase.mjs",
-    "mysql:schema": "node scripts/mysql-schema.mjs"
+    "mysql:schema": "node scripts/mysql-schema.mjs",
+    "export:storage": "node scripts/export-storage.mjs"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
