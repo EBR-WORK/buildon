@@ -111,7 +111,12 @@ const schema = {};
 for (const table of tables) {
   const columns = await client.query(
     `select column_name, data_type, is_nullable, column_default,
-            character_maximum_length, numeric_precision, numeric_scale
+            character_maximum_length, numeric_precision, numeric_scale,
+            /* An identity column carries no column_default — it is declared
+               GENERATED ... AS IDENTITY and shows only here. Without this the
+               MySQL schema loses every AUTO_INCREMENT and eight tables come
+               out needing their primary key supplied by hand. */
+            is_identity, identity_generation
        from information_schema.columns
       where table_schema = 'public' and table_name = $1
       order by ordinal_position`,
