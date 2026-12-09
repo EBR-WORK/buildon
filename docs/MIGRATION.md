@@ -47,18 +47,34 @@ The order is: stand the new side up, run the move against it, compare, switch,
 and only then remove the variables. Point 10's second half is last for this
 reason.
 
-## The one open question
+## The hosting question — answered (2026-12-09)
 
-The site is a static export — `output: "export"` in `next.config.ts`. Nothing
-of ours runs on a server today. An API has to run somewhere, and which it is
-decides what language it is written in:
+**Hostinger Business web hosting.** Node.js runs there: Hostinger's own
+tutorial says "Built-in Node.js support on Business web hosting and all cloud
+hosting plans", and "the Business plan supports up to five Node.js apps". We
+need one. So the API is Node, as the brief assumed.
 
-- **Hostinger VPS / Cloud** — Node runs. Express or Fastify, as the brief says.
-- **Hostinger shared (Single / Premium / Business)** — no Node, PHP only. Same
-  API, written in PHP.
+The site stays a static export. `out/` goes to `public_html` as it does today
+and the Node app answers under `/api` — which keeps the property that made
+this site survive the Supabase outage: the pages are files, and a database
+being down takes the admin panel with it but not the website.
 
-To check: hPanel → Hosting → the plan's name. Until this is answered, the
-points below that do not depend on it are the ones being worked on.
+What Hostinger's pages do NOT say, and so is not relied on: WebSockets, remote
+MySQL, SSH, the cron interval, the Node version. Each is checked in hPanel.
+The one that would have changed a design is WebSockets — see below.
+
+### The one feature that changes shape
+
+`src/lib/cms/presales.ts` streams lead changes over a Supabase Realtime socket
+and lights the tracker's LIVE badge from it. With WebSockets unconfirmed, the
+tracker polls instead: the API answers "what changed since", the screen asks
+every few seconds, and the badge means "answered recently".
+
+Worth naming what is lost rather than discovering it later. Supabase applied
+the same row policies to the stream as to a query, so presales saw every
+assignment and a salesperson saw only their own, with neither asked for. The
+polling endpoint must apply that check itself — the same one the list endpoint
+makes, which is where it should have been anyway.
 
 ---
 
@@ -84,8 +100,10 @@ Two things MySQL would have refused, found and fixed while generating:
 identifier is backticked now — and five TEXT columns carrying a default, which
 MySQL does not allow at all. The generator exits rather than emit one.
 
-### 2. The API — BLOCKED on the hosting question
-- [ ] Decide Node or PHP
+### 2. The API — NEXT
+- [x] Node or PHP — **Node**, on Hostinger Business
+- [x] hPanel setup written down — `docs/HOSTINGER-SETUP.md`: database,
+      Node app, uploads folder outside `public_html`, and the full `.env`
 - [ ] Endpoints for each of the 21 `from(...)` call sites
 - [ ] Role checks and the ten guards above
 - [ ] `API_SERVICE_TOKEN` for server-to-server calls, signed sessions for people

@@ -1,0 +1,178 @@
+# Hostinger setup
+
+What to create in hPanel, in order, and what each value is for. Written so it
+can be followed without reading the rest of the migration plan.
+
+**Plan:** Business web hosting. Confirmed from Hostinger's own tutorial:
+"Built-in Node.js support on Business web hosting and all cloud hosting
+plans", and "the Business plan supports up to five Node.js apps". We need one.
+
+---
+
+## What is not confirmed
+
+Hostinger's pages do not say, and these matter, so check each in hPanel rather
+than assuming:
+
+| | Why it matters |
+|---|---|
+| **WebSockets** | The presales tracker streams lead changes over one today. Designed around rather than relied on — see "The Live badge" below — so a No here costs nothing. |
+| **Remote MySQL** | Whether the import can be run from a laptop, or has to be uploaded and run on the server. Both ways are written below. |
+| **SSH** | Only convenience: with it the import is one command, without it phpMyAdmin takes the same file. |
+| **Cron minimum interval** | Point 9 needs one daily job. Any interval any host offers is enough. |
+| **Node version** | 20 or newer. The API uses `node:crypto.timingSafeEqual` and native `fetch`. |
+
+---
+
+## 1. The database
+
+hPanel → **Databases → Management**.
+
+1. **Create a new MySQL database.** Hostinger prefixes everything with your
+   account id, so the name you type is not the name you get. Write down what
+   it gives you — all three:
+
+   ```
+   Database   u123456789_buildon
+   Username   u123456789_buildon
+   Host       localhost          (from the server itself)
+              mysql.hostinger.com or an IP (from outside, if remote is on)
+   ```
+
+2. **Set a password you did not invent in your head.** It goes into `DB_PASS`
+   and nowhere else. Not the hPanel password, not an admin password.
+
+3. **Collation.** If asked, `utf8mb4_unicode_ci`. The site is in Marathi,
+   Hindi, Telugu and Kannada, and MySQL's older three-byte `utf8` cannot hold
+   all of it. `db/mysql/schema.sql` sets this per table anyway, so this is
+   belt and braces.
+
+### Import the schema
+
+**With remote MySQL on**, from this repo:
+
+```bash
+mysql -h <host> -u <user> -p <database> < db/mysql/schema.sql
+```
+
+**Without it**, hPanel → **Databases → phpMyAdmin** → the database → **Import**
+→ choose `db/mysql/schema.sql` → Go. It is 275 lines and imports in a second.
+
+Either way, check what arrived:
+
+```sql
+SHOW TABLES;              -- 16: the 15 that came across, plus users
+SELECT COUNT(*) FROM users;   -- 0 until the move runs
+```
+
+If a `CREATE TABLE` fails, do not patch the SQL by hand. The file is generated
+— fix `scripts/mysql-schema.mjs` and run `npm run mysql:schema -- -w` again,
+so the next person to regenerate it does not reintroduce what you fixed.
+
+---
+
+## 2. The Node app
+
+hPanel → **Advanced → Node.js** (Business plan; up to five apps, we use one).
+
+| Field | Value |
+|---|---|
+| Node version | 20 or newer |
+| Application root | `api` |
+| Application URL | `buildon.co.in/api` |
+| Startup file | `server.js` |
+
+The static site stays where it is. `out/` is uploaded to `public_html` as
+today, and the Node app answers only under `/api`. Nothing about how the pages
+are built or served changes — the site is still a static export, and that is
+still the reason it survives a database outage.
+
+---
+
+## 3. The uploads folder
+
+The CVs and the admin's uploads come out of Supabase Storage and onto the
+server's own disk.
+
+```
+/home/u123456789/uploads/
+    media/           what the admin uploads through the pickers
+    applications/    the CVs
+```
+
+**Outside `public_html`.** The CVs are private — somebody's name, phone number
+and résumé — and anything under `public_html` is a URL away from being public.
+The API reads them and decides who may see them; the web server never serves
+that directory. `media/` could be public and is kept beside it so one path
+setting covers both.
+
+`UPLOADS_DIR` is the absolute path to that folder.
+
+---
+
+## 4. The environment
+
+The API reads a `.env` in its application root. **Not** the repo's
+`.env.local`, which stays as it is until the move is finished and nothing
+reads Supabase any more.
+
+```ini
+# --- database -------------------------------------------------------------
+DB_HOST=localhost
+DB_PORT=3306
+DB_NAME=u123456789_buildon
+DB_USER=u123456789_buildon
+DB_PASS=
+
+# --- files ----------------------------------------------------------------
+UPLOADS_DIR=/home/u123456789/uploads
+
+# --- secrets --------------------------------------------------------------
+# Signs the session cookie. Generate it, do not type it:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+# Changing it signs everybody out, which is also how you sign everybody out.
+SIGNING_SECRET=
+
+# One token the build uses to read content without being a person.
+# Same command as above.
+API_SERVICE_TOKEN=
+
+# --- mail -----------------------------------------------------------------
+# Replaces the send-email and enquiry-email edge functions.
+MAIL_HOST=
+MAIL_PORT=587
+MAIL_USER=
+MAIL_PASS=
+MAIL_FROM="Buildon Plasters <noreply@buildon.co.in>"
+MAIL_TO=
+
+# --- odoo -----------------------------------------------------------------
+# Where an enquiry becomes a CRM lead. Was a database trigger; now the API
+# sends it when the row is written.
+ODOO_WEBHOOK_URL=
+```
+
+### What goes, and when
+
+`SUPABASE_*` and `NETLIFY_*` stay in `.env.local` until the new side is proven
+and the move has run. Removing them earlier removes the way back.
+
+---
+
+## 5. The Live badge
+
+The presales tracker shows lead changes as they happen, over a Supabase
+Realtime socket (`src/lib/cms/presales.ts`). Hostinger does not say whether
+WebSockets work on this plan, so the tracker will **poll** instead — the API
+answers "what changed since this timestamp", the screen asks every few
+seconds, and the badge means "answered recently" rather than "socket open".
+
+Being deliberate about it: a socket is nicer and this is not a feature worth
+making the hosting decision for. Polling our own MySQL costs a request against
+a server we pay a flat rate for — unlike the Supabase egress that took this
+project down once already.
+
+One thing is genuinely lost. Supabase applied the same row policies to the
+stream as to a query, so presales received every assignment and a salesperson
+received only their own, without either being asked for. The polling endpoint
+has to apply that itself, and it is the same check the list endpoint makes.
