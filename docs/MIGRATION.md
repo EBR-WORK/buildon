@@ -161,9 +161,24 @@ MySQL does not allow at all. The generator exits rather than emit one.
       `MAIL_*`, `ODOO_WEBHOOK_URL`
 - [ ] Remove `SUPABASE_*` and `NETLIFY_*` — last, once nothing reads them
 
-### 11. The move
-- [ ] `npm run move`: rows and files from Supabase into MySQL
-- [ ] Run it against a copy first and compare row counts per table
+### 11. The move — rows DONE (2026-12-15), files outstanding
+- [x] `npm run move` — **18,886 rows into Hostinger, 16 of 16 tables match**
+- [x] `npm run move -- --check` counts both sides table by table and exits
+      non-zero if any differs
+- [x] Spot-checked what a row count would not show:
+      - 20 of 20 bcrypt hashes still `$2a$` and 60 characters
+      - every one of 43 enquiry timestamps within a millisecond of the export
+        — no time-zone shift
+      - the JSON columns pass `json_valid()`, including a 502 KB one
+      - Telugu and Kannada read back as themselves: ఆరోగ్యం & భద్రత,
+        ಆರೋಗ್ಯ ಮತ್ತು ಸುರಕ್ಷತೆ
+- [ ] The 19 files into `UPLOADS_DIR` — needs SSH or the hPanel File Manager;
+      the database connection cannot carry them
+
+It reads `supabase-export/`, not Supabase: a file on disk cannot be paused or
+rate-limited halfway, and this runs several times. Every table is emptied
+first, deliberately — appending would make the second run wrong in a way the
+row counts would not show.
 - [ ] A rehearsal, then the real one with the site in read-only
 
 ---

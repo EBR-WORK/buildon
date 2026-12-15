@@ -28,7 +28,8 @@
     "export:supabase": "node scripts/export-supabase.mjs",
     "mysql:schema": "node scripts/mysql-schema.mjs",
     "export:storage": "node scripts/export-storage.mjs",
-    "mysql:apply": "node scripts/mysql-apply.mjs"
+    "mysql:apply": "node scripts/mysql-apply.mjs",
+    "move": "node scripts/move.mjs"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
