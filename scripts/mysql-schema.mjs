@@ -74,6 +74,10 @@ const LENGTHS = {
      default on a TEXT column at all — the CREATE fails — so each becomes a
      VARCHAR long enough for the words it is allowed to hold. */
   "admin_invites.role": [32, "one of seven role words, and CHECKed below"],
+  /* Both hold one of three words — leads, applications, unassigned — and both
+     are part of a primary key, which is what forces the length. */
+  "notification_dismissed.stream": [32, "leads / applications / unassigned"],
+  "notification_reads.stream": [32, "leads / applications / unassigned"],
   "profiles.email": [200, "an address"],
   "access_requests.email": [200, "an address"],
 };
@@ -268,6 +272,35 @@ for (const table of ordered) {
         (value ? ` DEFAULT ${value}` : "") +
         auto,
     );
+  }
+
+  /* A TEXT column inside a key is "BLOB/TEXT column used in key
+     specification without a key length", and MySQL only says it at import —
+     by which time the other fourteen tables are already there and the error
+     names a column rather than the reason. Caught here instead, with the fix
+     named: notification_dismissed.stream was found this way. */
+  const keyed = new Set();
+  for (const constraint of constraints) {
+    if (!/^(PRIMARY KEY|UNIQUE|FOREIGN KEY)/.test(constraint.def)) continue;
+    const inside = /\(([^)]+)\)/.exec(constraint.def)?.[1] ?? "";
+    for (const name of inside.split(",")) keyed.add(name.trim());
+  }
+  for (const index of schema[table].indexes) {
+    const inside = /\((.+)\)$/.exec(index.indexdef)?.[1] ?? "";
+    for (const name of inside.split(",")) {
+      keyed.add(name.trim().replace(/\s+(ASC|DESC)$/i, ""));
+    }
+  }
+  for (const name of keyed) {
+    const column = columns.find((c) => c.column_name === name);
+    if (column && column.data_type === "text" && !LENGTHS[`${table}.${name}`]) {
+      console.error(
+        `\n  ${table}.${name} is TEXT and is part of a key.\n` +
+          "  MySQL cannot index that without a length. Add it to LENGTHS,\n" +
+          "  with the reason it is that number.\n",
+      );
+      process.exit(1);
+    }
   }
 
   for (const constraint of constraints) {

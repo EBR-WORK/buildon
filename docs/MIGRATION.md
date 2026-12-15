@@ -89,11 +89,22 @@ makes, which is where it should have been anyway.
       `$2a$` bcrypt, 60 characters**. `bcrypt.compare` in Node and
       `password_verify` in PHP both read that string, so every existing staff
       password keeps working with no reset, whichever way point 2 goes.
-- [ ] Apply the schema to a real MySQL and read the errors. Docker's daemon is
-      not running here, so this has not been done: the file is checked by
-      structure (foreign keys only point at tables already created, no TEXT or
-      JSON column is indexed, every identifier is quoted) and not by MySQL
-      itself. It happens for real against the Hostinger database.
+- [x] **Applied for real** (2026-12-15) — `npm run mysql:apply` against
+      Hostinger: 16 tables, 24 foreign keys, 30 indexes. Running it again is
+      safe, which the rehearsal needs.
+
+**The server is MariaDB 12.3.4, not MySQL.** Measured, not assumed. The
+generated schema applies unchanged, with one difference worth writing down:
+MariaDB's `JSON` is an alias for LONGTEXT with a `json_valid()` check rather
+than a type of its own, so `content.data` and the rest are stored and read as
+text. Nothing depends on the native JSON functions today and nothing written
+later may start to.
+
+Two more things the real import caught that structure checks had not:
+`notification_dismissed.stream` and `notification_reads.stream` are TEXT and
+sit in a primary key, which MySQL will not index without a length. The
+generator now refuses to emit that rather than leaving it for import time,
+where the error names a column and not the reason.
 
 Two things MySQL would have refused, found and fixed while generating:
 `PRIMARY KEY (key)` — `key`, `status` and `role` are reserved words, so every

@@ -111,7 +111,7 @@ CREATE INDEX `content_versions_key_created_at_idx` ON `content_versions` (`key`,
 -- -------------------------------------------- notification_dismissed
 CREATE TABLE IF NOT EXISTS `notification_dismissed` (
   `user_id` CHAR(36) NOT NULL,
-  `stream` TEXT NOT NULL,
+  `stream` VARCHAR(32) NOT NULL,
   `item_id` BIGINT NOT NULL,
   `dismissed_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`user_id`, `stream`, `item_id`),
@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS `notification_dismissed` (
 -- ------------------------------------------------ notification_reads
 CREATE TABLE IF NOT EXISTS `notification_reads` (
   `user_id` CHAR(36) NOT NULL,
-  `stream` TEXT NOT NULL,
+  `stream` VARCHAR(32) NOT NULL,
   `seen_at` DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00',
   `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`user_id`, `stream`),

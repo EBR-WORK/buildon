@@ -27,7 +27,8 @@
     "preview": "node scripts/preview.mjs",
     "export:supabase": "node scripts/export-supabase.mjs",
     "mysql:schema": "node scripts/mysql-schema.mjs",
-    "export:storage": "node scripts/export-storage.mjs"
+    "export:storage": "node scripts/export-storage.mjs",
+    "mysql:apply": "node scripts/mysql-apply.mjs"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
@@ -38,6 +39,7 @@
     "@tiptap/react": "^3.31.4",
     "@tiptap/starter-kit": "^3.31.4",
     "motion": "^13.2.0",
+    "mysql2": "^3.27.0",
     "next": "16.3.4",
     "react": "19.2.8",
     "react-dom": "19.2.8"
