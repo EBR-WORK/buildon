@@ -24,7 +24,7 @@ import { HttpError, json, must } from "../lib/http.js";
 import { all, asJson, one, rowsWithJson, transaction } from "../lib/db.js";
 import { canEditContent } from "../lib/permissions.js";
 import { later } from "../lib/notify.js";
-import { requestRebuildAndLog } from "../lib/publish.js";
+import { publishNow, requestRebuildAndLog } from "../lib/publish.js";
 
 /** The sections the admin edits, and the only keys a write may name. */
 const SECTIONS = ["home", "products", "projects", "blog", "faq", "career"];
@@ -221,6 +221,34 @@ export default {
   },
 
   /** What this section used to say. Newest first. */
+  /**
+   * Publish now, because somebody pressed the button.
+   *
+   * The browser used to post to the build hook itself, with `no-cors` --
+   * which meant the request went and the reply was refused, so "asked" was the
+   * most the button could honestly claim. It cannot do that any more: a
+   * GitHub dispatch needs a token on the request, and a token in the page is a
+   * token in the hands of everybody who can open the panel.
+   *
+   * So the server asks, and for the first time can say whether the host took
+   * it. The cooldown is skipped on purpose -- it exists to stop an editing
+   * session becoming a build per save, not to tell somebody who asked on
+   * purpose to come back in nine minutes.
+   *
+   * canEditContent: publishing is putting content live, which is the same
+   * decision as saving it. Before, anyone who could read `settings` could
+   * publish, because reading the hook was the only check there was.
+   */
+  "POST /api/publish": async (request, response, { env, actor }) => {
+    must(actor === null || canEditContent(actor), "You cannot publish the site.");
+
+    const result = await publishNow(env);
+    if (!result.asked) throw new HttpError(409, `Nothing to publish to — ${result.why}.`);
+    if (!result.ok) throw new HttpError(502, `The build could not be started — ${result.why}.`);
+
+    json(response, 200, { ok: true });
+  },
+
   "GET /api/content/:key/versions": async (request, response, { env, actor }) => {
     must(actor === null || canEditContent(actor), "You cannot read the history.");
     const rows = await all(

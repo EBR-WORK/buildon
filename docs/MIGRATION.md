@@ -112,6 +112,28 @@ identifier is backticked now — and five TEXT columns carrying a default, which
 MySQL does not allow at all. The generator exits rather than emit one.
 
 ### 2. The API — IN PROGRESS
+
+Four of the six frontend modules that still spoke to Supabase are done. What
+is left is listed at the bottom of this point; `notifications.ts` and
+`deploy.ts` came off it on 2026-12-16.
+
+- [x] `notifications.ts` → `GET /api/notifications`, which assembles the three
+      streams server-side. The browser used to run those queries itself, and
+      decide which streams it was allowed to see: `NEEDS` + `allows()` in the
+      page. That was safe while row policies stood behind it and is the only
+      check there is now, so it moved to the endpoint. Same roles —
+      `leads:assign` is canAssignLeads, `applications` is canManageJobs, and
+      the `leads` stream needs none because the query is the filter.
+- [x] `deploy.ts` → `GET/PUT /api/settings` and a new `POST /api/publish`. The
+      browser cannot post to the hook any more: a GitHub dispatch needs a token
+      on the request, and a token in the page is a token in the hands of
+      everybody who can open the panel. The server asks instead, which also
+      means the button can finally be told whether it worked — with `no-cors`
+      the reply was always refused.
+- [x] `PUT /api/notifications/seen/:stream` now clears that stream's
+      dismissals, which the Supabase version did and the endpoint did not. The
+      timestamp makes them redundant; without the delete the table grows for
+      ever.
 - [x] Node or PHP — **Node**, on Hostinger Business
 - [x] hPanel setup written down — `docs/HOSTINGER-SETUP.md`: database,
       Node app, uploads folder outside `public_html`, and the full `.env`
@@ -285,11 +307,10 @@ Before it can be:
       against the real server.
 - [ ] Set `build_hook` to
       `https://api.github.com/repos/<owner>/<repo>/dispatches` and
-      `BUILD_HOOK_TOKEN` to a PAT with `repo` scope. **There is no UI for this
-      yet**: the Team screen's Publish field still writes `netlify_build_hook`
-      through Supabase, because `deploy.ts` has not moved to the API. Until it
-      does, `build_hook` is set through `PUT /api/settings/build_hook` or
-      phpMyAdmin.
+      `BUILD_HOOK_TOKEN` to a PAT with `repo` scope. The Team screen's Publish
+      field writes this setting through the API now (2026-12-16), so it can be
+      set from the panel — or through `PUT /api/settings/build_hook` if the
+      panel is not up yet.
 
 ### 9. Translations cron — DONE (2026-12-16)
 

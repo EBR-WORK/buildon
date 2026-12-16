@@ -98,6 +98,17 @@ export async function requestRebuild(env, now = new Date()) {
     return { asked: false, why: `asked within the last ${minutes} minute(s) already` };
   }
 
+  return post(url, env);
+}
+
+/**
+ * The call itself. Never throws.
+ *
+ * Shared by the automatic ask and the Publish button, so the two cannot send
+ * different bodies to the same host and behave differently for reasons nobody
+ * can see.
+ */
+async function post(url, env) {
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -105,12 +116,21 @@ export async function requestRebuild(env, now = new Date()) {
         "Content-Type": "application/json",
         /* Some targets need to know who is calling -- a GitHub dispatch, for
            one, refuses an unauthenticated POST. A plain build hook needs no
-           token and gets no header. */
+           token and gets no header.
+           
+           This is also why the browser cannot do the asking any more: the
+           token would have to be in the page, which is to say in the hands of
+           everybody who can open the panel. */
         ...(env.BUILD_HOOK_TOKEN ? { Authorization: `Bearer ${env.BUILD_HOOK_TOKEN}` } : {}),
+        /* GitHub's API refuses a request with no User-Agent, and Node sends
+           none. A generic name: who is calling is the token's business. */
+        "User-Agent": "buildon-api",
+        Accept: "application/vnd.github+json",
       },
       /* `trigger_title` is what Netlify shows in its deploy log, and the
          difference between a mystery build and an obvious one. The other two
-         are for anything else that reads a body. */
+         are for anything else that reads a body -- `event_type` is the one a
+         GitHub repository_dispatch matches on. */
       body: JSON.stringify({
         trigger: "content-changed",
         trigger_title: "Published from the admin panel",
@@ -133,6 +153,32 @@ export async function requestRebuild(env, now = new Date()) {
        back would let a host that is down be hammered once per save. */
     return { asked: true, ok: false, why: error.message };
   }
+}
+
+/**
+ * Ask now, cooldown or no cooldown.
+ *
+ * For the Publish button, which is a person saying "this moment, please".
+ * The cooldown exists to stop an editing session becoming a build per save --
+ * it was never meant to tell somebody who asked on purpose to come back in
+ * nine minutes.
+ *
+ * The stamp is still written, so an automatic ask does not follow this one
+ * straight away; the build already running would have included that save.
+ */
+export async function publishNow(env, now = new Date()) {
+  const hook = await one("select `value` from settings where `key` = ?", [HOOK_KEY], env);
+  const url = hook?.value?.trim();
+  if (!url) return { asked: false, why: `no ${HOOK_KEY} set, so there is nothing to ask` };
+
+  await run(
+    "insert into settings (`key`, `value`, updated_at) values (?, ?, utc_timestamp(6)) " +
+      "on duplicate key update `value` = values(`value`), updated_at = utc_timestamp(6)",
+    [LAST_KEY, now.toISOString()],
+    env,
+  );
+
+  return post(url, env);
 }
 
 /** The same, logged, for a caller that is already inside `later()`. */

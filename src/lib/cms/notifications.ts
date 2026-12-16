@@ -15,9 +15,8 @@
  * when each person last looked at each stream, in notification_reads.
  */
 
-import { supabase } from "./supabase";
-import { allows, type AdminProfile } from "./auth";
-import type { Capability } from "./roles";
+import { api } from "./api";
+import { type AdminProfile } from "./auth";
 
 export type StreamKey = "leads" | "unassigned" | "applications";
 
@@ -57,24 +56,20 @@ export type Stream = {
   readonly items: readonly NotificationItem[];
 };
 
-/**
- * The capability that makes a stream somebody's business, or null for one
- * that needs none.
+/* WHICH STREAMS A PERSON SEES IS THE SERVER'S ANSWER NOW
  *
- * `leads` needs none on purpose. It asks for leads assigned to THIS person,
- * so somebody with none assigned sees nothing whatever their role — the query
- * is the filter, and a capability check on top of it can only be wrong.
+ * This file used to hold a NEEDS table and check it with allows() before
+ * asking. That was safe while row policies stood behind it: a salesperson
+ * asking for somebody else's leads got nothing whatever their browser
+ * believed. There are no row policies now, so the check moved to
+ * GET /api/notifications, where it is the only one there is.
  *
- * It was wrong: the first version required `leads:mine`, which Presales does
- * not hold (they have leads:all and leads:work). So a lead assigned to a
- * presales account showed their name in the Assigned column and told them
- * nothing. Anyone who can be handed a lead is told about it.
+ * The roles did not change, and nor did the reasoning behind the odd one out:
+ * the `leads` stream needs no capability because it asks for leads assigned
+ * to THIS person, so the query is the filter. Requiring one was a bug once --
+ * presales does not hold leads:mine, so a lead assigned to a presales account
+ * showed their name on the screen and told them nothing.
  */
-const NEEDS: Record<StreamKey, Capability | null> = {
-  leads: null,
-  unassigned: "leads:assign",
-  applications: "applications",
-};
 
 const COPY: Record<
   StreamKey,
@@ -100,37 +95,18 @@ const COPY: Record<
   },
 };
 
-/* Asking for more than this is asking for a list nobody reads. The count is
-   honest regardless — only the rows shown are capped. */
-const LIMIT = 20;
+/* The cap on how many rows a stream shows moved to the API with the queries:
+   asking for more than twenty is asking for a list nobody reads, and the count
+   the badge shows is honest regardless. */
 
-
-/**
- * Readable names for a set of staff ids.
- *
- * Reads the directory, which staff may do from 0019 — before that policy a
- * salesperson could read only their own profile, so this came back empty and
- * every "assigned by" was blank. It still falls back to blank rather than to
- * an id: a uuid in a sentence is worse than no name at all.
- */
-async function labelsFor(ids: string[]): Promise<Record<string, string>> {
-  if (!supabase || ids.length === 0) return {};
-
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("id, email, role")
-    .in("id", ids);
-
-  if (error || !data) return {};
-
-  return Object.fromEntries(
-    data.map((row) => [row.id, ROLE_LABEL[row.role] ?? row.email ?? ""]),
-  );
-}
 
 /* The role reads better than the address in "X assigned you this": a
    salesperson knows what a super admin is, and may not recognise the email of
-   somebody in another office. */
+   somebody in another office.
+
+   Kept here rather than in the API because it is wording, and wording belongs
+   to the screen. The API answers with the role and the address; this decides
+   what to call them. */
 const ROLE_LABEL: Record<string, string> = {
   super_admin: "A super admin",
   marketing: "Marketing",
@@ -141,169 +117,96 @@ const ROLE_LABEL: Record<string, string> = {
   content_editor: "A content editor",
 };
 
+type ApiItem = {
+  id: number;
+  title: string;
+  /** The fields that make up the detail line, in order, unjoined. */
+  parts: (string | null)[];
+  /** Who assigned it, as an id to look up in `actors`, or null. */
+  by: string | null;
+  at: string;
+};
+
+type ApiResponse = {
+  streams: { key: StreamKey; items: ApiItem[] }[];
+  actors: { id: string; email: string | null; role: string }[];
+};
+
 /**
- * The items this person has dismissed one at a time.
+ * The detail line, which differs by stream.
  *
- * Keyed "stream:id", which is how the callers below ask about a single row.
+ * Reproduced here rather than sent down assembled: "3 years experience" is a
+ * sentence, and the API has no business writing one.
  */
-async function dismissedIds(userId: string): Promise<Set<string>> {
-  if (!supabase) return new Set();
-
-  const { data, error } = await supabase
-    .from("notification_dismissed")
-    .select("stream, item_id")
-    .eq("user_id", userId);
-
-  /* A missing table means nothing has been dismissed, which shows everything.
-     The same direction of failure as seenAt, and for the same reason: one
-     notification too many is dismissed, one too few is never seen. */
-  if (error || !data) return new Set();
-  return new Set(data.map((row) => `${row.stream}:${row.item_id}`));
-}
-
-/** When this person last looked at each stream. */
-async function seenAt(userId: string): Promise<Record<string, string>> {
-  const epoch = "1970-01-01T00:00:00Z";
-  if (!supabase) return {};
-
-  const { data, error } = await supabase
-    .from("notification_reads")
-    .select("stream, seen_at")
-    .eq("user_id", userId);
-
-  /* A missing table or a policy refusal both mean "nothing has been looked
-     at", which shows everything. That is the safe direction to fail in: a
-     notification too many is noticed and dismissed, one too few is not. */
-  if (error || !data) return {};
-  return Object.fromEntries(data.map((row) => [row.stream, row.seen_at ?? epoch]));
+function detailOf(key: StreamKey, parts: (string | null)[]) {
+  if (key === "applications") {
+    const [job, experience] = parts;
+    return [job, experience && `${experience} experience`].filter(Boolean).join(" · ");
+  }
+  return parts.filter(Boolean).join(" · ");
 }
 
 /**
  * Everything new, grouped by stream, for the streams this role can see.
  *
- * Empty streams are dropped rather than returned empty, so the dashboard can
- * render whatever comes back without deciding what counts as worth showing.
+ * One request where there were four. The API applies the capability check,
+ * reads when this person last looked at each stream, drops what they have
+ * dismissed, and returns only the streams with something in them -- so the
+ * dashboard still renders whatever comes back without deciding what counts as
+ * worth showing.
  */
 export async function loadNotifications(profile: AdminProfile | null): Promise<Stream[]> {
-  if (!supabase || !profile?.id) return [];
+  if (!profile?.id) return [];
 
-  const mine = (Object.keys(NEEDS) as StreamKey[]).filter((key) => {
-    const needed = NEEDS[key];
-    return needed === null || allows(profile, needed);
-  });
-  if (mine.length === 0) return [];
-
-  const [seen, dismissed] = await Promise.all([
-    seenAt(profile.id),
-    dismissedIds(profile.id),
-  ]);
-  const epoch = "1970-01-01T00:00:00Z";
-  const since = (key: StreamKey) => seen[key] ?? epoch;
-
-  const streams: Stream[] = [];
-
-  for (const key of mine) {
-    let items: NotificationItem[] = [];
-
-    if (key === "leads") {
-      const { data } = await supabase
-        .from("enquiries")
-        .select("id, name, company, phone, product, assigned_at, assigned_by")
-        .eq("assigned_to", profile.id)
-        .eq("archived", false)
-        .gt("assigned_at", since(key))
-        .order("assigned_at", { ascending: false })
-        .limit(LIMIT);
-
-      const rows = data ?? [];
-
-      /* Who did the assigning, looked up once for the whole batch rather than
-         once per row — the same super admin usually assigned all of them. */
-      const actorIds = [...new Set(rows.map((row) => row.assigned_by).filter(Boolean))];
-      const actors = await labelsFor(actorIds as string[]);
-
-      items = rows.map((row) => ({
-        id: row.id,
-        title: row.name,
-        detail: [row.company, row.phone, row.product].filter(Boolean).join(" · "),
-        by: row.assigned_by ? (actors[row.assigned_by] ?? "") : "",
-        at: row.assigned_at,
-      }));
-    }
-
-    if (key === "unassigned") {
-      const { data } = await supabase
-        .from("enquiries")
-        .select("id, name, company, phone, product, created_at")
-        .is("assigned_to", null)
-        .eq("archived", false)
-        .gt("created_at", since(key))
-        .order("created_at", { ascending: false })
-        .limit(LIMIT);
-
-      items = (data ?? []).map((row) => ({
-        id: row.id,
-        title: row.name,
-        detail: [row.company, row.phone, row.product].filter(Boolean).join(" · "),
-        /* Nobody assigns an enquiry from the website; it simply arrived. */
-        by: "",
-        at: row.created_at,
-      }));
-    }
-
-    if (key === "applications") {
-      const { data } = await supabase
-        .from("applications")
-        .select("id, first_name, last_name, job, experience, created_at")
-        .gt("created_at", since(key))
-        .order("created_at", { ascending: false })
-        .limit(LIMIT);
-
-      items = (data ?? []).map((row) => ({
-        id: row.id,
-        title: [row.first_name, row.last_name].filter(Boolean).join(" "),
-        detail: [row.job, row.experience && `${row.experience} experience`]
-          .filter(Boolean)
-          .join(" · "),
-        by: "",
-        at: row.created_at,
-      }));
-    }
-
-    /* The timestamp has already excluded everything older than the last
-       "mark all read"; this removes the few dismissed since. */
-    items = items.filter((item) => !dismissed.has(`${key}:${item.id}`));
-
-    if (items.length > 0) streams.push({ key, ...COPY[key], items });
+  let body: ApiResponse;
+  try {
+    body = await api<ApiResponse>("/api/notifications");
+  } catch {
+    /* Nothing, rather than an error. This feeds a badge and a panel beside the
+       real work; a dashboard that refuses to render because the notifications
+       could not be counted is worse than a dashboard with no badge. The same
+       direction the Supabase version failed in, where a policy refusal came
+       back as an empty list. */
+    return [];
   }
 
-  return streams;
+  const actors = Object.fromEntries(
+    (body.actors ?? []).map((row) => [row.id, ROLE_LABEL[row.role] ?? row.email ?? ""]),
+  );
+
+  return (body.streams ?? [])
+    .filter((stream) => COPY[stream.key])
+    .map((stream) => ({
+      key: stream.key,
+      ...COPY[stream.key],
+      items: stream.items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        detail: detailOf(stream.key, item.parts),
+        /* Falls back to blank rather than to an id: a uuid in a sentence is
+           worse than no name at all. */
+        by: item.by ? (actors[item.by] ?? "") : "",
+        at: item.at,
+      })),
+    }));
 }
 
 /**
  * Mark a stream as looked at.
  *
- * `now()` rather than the newest item's timestamp: something that arrived
- * while the person was reading the list would otherwise be marked read
- * without ever having been shown to anyone.
+ * The time is the server's, not this machine's: a browser whose clock is slow
+ * would mark things read that arrived after it looked. The endpoint also
+ * clears this stream's individual dismissals, which the timestamp has just
+ * made redundant.
  */
 export async function markSeen(userId: string, stream: StreamKey) {
-  if (!supabase || !userId) return;
-
-  const now = new Date().toISOString();
-  await supabase
-    .from("notification_reads")
-    .upsert({ user_id: userId, stream, seen_at: now, updated_at: now }, { onConflict: "user_id,stream" });
-
-  /* Every individual dismissal in this stream is now redundant: the timestamp
-     is past all of them. Deleted here so the table stays the size of "what
-     has been dismissed since the last clear-out" rather than growing for
-     ever. */
-  await supabase
-    .from("notification_dismissed")
-    .delete()
-    .eq("user_id", userId)
-    .eq("stream", stream);
+  if (!userId) return;
+  try {
+    await api(`/api/notifications/seen/${stream}`, { method: "PUT" });
+  } catch {
+    /* Not worth telling anybody. The worst case is a badge that still shows a
+       number, and the next look tries again. */
+  }
 }
 
 /**
@@ -314,12 +217,11 @@ export async function markSeen(userId: string, stream: StreamKey) {
  * well is a second chore for the same decision.
  */
 export async function dismissItem(userId: string, stream: StreamKey, itemId: number) {
-  if (!supabase || !userId) return;
-
-  await supabase
-    .from("notification_dismissed")
-    .upsert(
-      { user_id: userId, stream, item_id: itemId, dismissed_at: new Date().toISOString() },
-      { onConflict: "user_id,stream,item_id" },
-    );
+  if (!userId) return;
+  try {
+    await api(`/api/notifications/dismiss/${stream}/${itemId}`, { method: "PUT" });
+  } catch {
+    /* As above: the row comes back on the next load, which is a nuisance and
+       not a failure worth a message. */
+  }
 }

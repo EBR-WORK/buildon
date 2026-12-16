@@ -65,7 +65,10 @@ export default function PublishButton({ className = "" }: { className?: string }
 
     setBusy(true);
     try {
-      await triggerDeploy(hook!);
+      /* No argument: the API holds the hook and the token. `hook` is still
+         read above, because a Publish button that appears when nothing is
+         configured fails for a reason the person pressing it cannot see. */
+      await triggerDeploy();
       setSentAt(Date.now());
       notify(
         "Build started",

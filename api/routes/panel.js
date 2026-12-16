@@ -277,6 +277,139 @@ export default {
    * signed in — and no way to ask about somebody else, because the user id
    * comes from the session rather than from the request.
    */
+  /**
+   * What has arrived for this person since they last looked.
+   *
+   * Three queries the browser used to make against Supabase directly, moved
+   * here because the alternative is downloading every lead and every
+   * application to find the handful that are new.
+   *
+   * THE CAPABILITY CHECK IS THE POINT
+   *
+   * Which streams a person sees was decided in the browser, by the same
+   * `allows()` the navigation uses. That was safe while row policies stood
+   * behind it -- a salesperson asking for somebody else's leads got nothing
+   * whatever their browser believed. There are no row policies now, so the
+   * check has to be here or it is nowhere.
+   *
+   * The roles are unchanged: `leads:assign` is canAssignLeads (super admin and
+   * marketing) and `applications` is canManageJobs (super admin and HR). The
+   * `leads` stream needs no capability on purpose -- it asks for leads
+   * assigned to THIS person, so the query is the filter and anyone who can be
+   * handed a lead is told about it. Requiring one was a bug once: presales
+   * does not hold leads:mine, so a lead assigned to a presales account showed
+   * their name on the screen and told them nothing.
+   */
+  "GET /api/notifications": async (request, response, { env, actor }) => {
+    if (!actor) throw new HttpError(401, "Please sign in.");
+
+    /* Asking for more than this is asking for a list nobody reads. The count
+       the panel shows is honest regardless -- only the rows are capped. */
+    const LIMIT = 20;
+    const EPOCH = "1970-01-01 00:00:00";
+
+    const [reads, dismissed] = await Promise.all([
+      all("select stream, seen_at from notification_reads where user_id = ?", [actor.id], env),
+      all("select stream, item_id from notification_dismissed where user_id = ?", [actor.id], env),
+    ]);
+
+    const seen = new Map(reads.map((row) => [row.stream, row.seen_at ?? EPOCH]));
+    const since = (key) => seen.get(key) ?? EPOCH;
+    const isDismissed = new Set(dismissed.map((row) => `${row.stream}:${row.item_id}`));
+
+    const streams = [];
+    const actorIds = new Set();
+
+    /* leads -- assigned to this person. */
+    {
+      const rows = await all(
+        `select id, name, company, phone, product, assigned_at, assigned_by
+           from enquiries
+          where assigned_to = ? and archived = 0 and assigned_at > ?
+          order by assigned_at desc
+          limit ${LIMIT}`,
+        [actor.id, since("leads")],
+        env,
+      );
+      const items = rows
+        .filter((row) => !isDismissed.has(`leads:${row.id}`))
+        .map((row) => {
+          if (row.assigned_by) actorIds.add(row.assigned_by);
+          return {
+            id: row.id,
+            title: row.name,
+            parts: [row.company, row.phone, row.product],
+            by: row.assigned_by ?? null,
+            at: row.assigned_at,
+          };
+        });
+      if (items.length > 0) streams.push({ key: "leads", items });
+    }
+
+    /* unassigned -- waiting for somebody to pick up. */
+    if (canAssignLeads(actor)) {
+      const rows = await all(
+        `select id, name, company, phone, product, created_at
+           from enquiries
+          where assigned_to is null and archived = 0 and created_at > ?
+          order by created_at desc
+          limit ${LIMIT}`,
+        [since("unassigned")],
+        env,
+      );
+      const items = rows
+        .filter((row) => !isDismissed.has(`unassigned:${row.id}`))
+        .map((row) => ({
+          id: row.id,
+          title: row.name,
+          parts: [row.company, row.phone, row.product],
+          /* Nobody assigns an enquiry from the website; it simply arrived. */
+          by: null,
+          at: row.created_at,
+        }));
+      if (items.length > 0) streams.push({ key: "unassigned", items });
+    }
+
+    /* applications. */
+    if (canManageJobs(actor)) {
+      const rows = await all(
+        `select id, first_name, last_name, job, experience, created_at
+           from applications
+          where created_at > ?
+          order by created_at desc
+          limit ${LIMIT}`,
+        [since("applications")],
+        env,
+      );
+      const items = rows
+        .filter((row) => !isDismissed.has(`applications:${row.id}`))
+        .map((row) => ({
+          id: row.id,
+          title: [row.first_name, row.last_name].filter(Boolean).join(" "),
+          parts: [row.job, row.experience],
+          by: null,
+          at: row.created_at,
+        }));
+      if (items.length > 0) streams.push({ key: "applications", items });
+    }
+
+    /* Who did the assigning, looked up once for the whole response rather
+       than once per row -- the same super admin usually assigned all of them.
+       Role and address rather than a label, because what reads best in "X
+       assigned you this" is wording, and wording belongs to the screen. */
+    let actors = [];
+    if (actorIds.size > 0) {
+      const ids = [...actorIds];
+      actors = await all(
+        `select id, email, role from profiles where id in (${ids.map(() => "?").join(",")})`,
+        ids,
+        env,
+      );
+    }
+
+    json(response, 200, { streams, actors });
+  },
+
   "GET /api/notifications/state": async (request, response, { env, actor }) => {
     if (!actor) throw new HttpError(401, "Please sign in.");
     const [reads, dismissed] = await Promise.all([
@@ -289,12 +422,29 @@ export default {
   "PUT /api/notifications/seen/:stream": async (request, response, { env, actor }) => {
     if (!actor) throw new HttpError(401, "Please sign in.");
     if (request.params.stream.length > 32) throw new HttpError(400, "That is not a stream.");
+    const stream = request.params.stream;
+
+    /* utc_timestamp(6), not the newest item's time: something that arrived
+       while the person was reading the list would otherwise be marked read
+       without ever having been shown to anyone. */
     await run(
       "insert into notification_reads (user_id, stream, seen_at, updated_at) values (?, ?, utc_timestamp(6), utc_timestamp(6)) " +
         "on duplicate key update seen_at = utc_timestamp(6), updated_at = utc_timestamp(6)",
-      [actor.id, request.params.stream],
+      [actor.id, stream],
       env,
     );
+
+    /* Every individual dismissal in this stream is now redundant: the
+       timestamp is past all of them. Deleted so the table stays the size of
+       "what has been dismissed since the last clear-out" rather than growing
+       for ever -- which is what the Supabase version did, and what this
+       endpoint did not when it was first written. */
+    await run(
+      "delete from notification_dismissed where user_id = ? and stream = ?",
+      [actor.id, stream],
+      env,
+    );
+
     json(response, 200, { ok: true });
   },
 
