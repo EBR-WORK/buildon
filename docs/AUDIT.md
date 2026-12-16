@@ -191,7 +191,7 @@ including to null. The trigger cleared them. A handed-back lead now reads as
 
 ## Not migrated at all
 
-### 18. Every email and the rebuild hook — *verified*
+### 18. ~~Every email~~ — FIXED; the rebuild hook is still outstanding
 `notify_enquiry`, `applications_notify`, `enquiries_notify_assignment`,
 `lead_tasks_notify` and `content_autopublish` were `pg_net` triggers. None has
 a replacement.
@@ -203,6 +203,19 @@ rebuild the site.
 This is points 6, 7 and 8 of the migration plan and is known work — it is
 listed here because nothing in the branch says so, and a reader would
 reasonably assume it was done.
+
+**The four notify triggers are fixed** (2026-12-16), in `api/lib/notify.js`.
+All four paths were run against the real database: an enquiry logs the Odoo
+skip, an application logs the mail skip, and assignment and task each name the
+address they would have written to. The emailed CV link was checked on the
+real endpoint — it opens the PDF, a tampered signature is refused, and so is
+the same link read 31 days on.
+
+Each path says why it is silent rather than being silent, because a skipped
+send and a successful one otherwise look identical in a log.
+
+**`content_autopublish` is still outstanding** — saving content does not
+rebuild the site. That is point 8, and the only part of this finding left.
 
 ---
 
@@ -252,9 +265,10 @@ changes every poll.
 
 ## What is left
 
-Everything above is fixed except **#18** — the emails and the rebuild hook —
-which is not a defect but points 6, 7 and 8 of the migration plan, waiting on
-the Odoo and mail credentials.
+Everything above is fixed except the rebuild hook in **#18** — which is not a
+defect but point 8 of the migration plan. The emails and the Odoo push are
+done; they send nothing until the five credentials are in `.env.local`, and
+say as much in the log until then.
 
 Two of #23's three are fixed (the branch type, the long-value checks). The
 third is cosmetic: the CV link's `try/catch` is dead because `window.open`

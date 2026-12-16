@@ -29,7 +29,14 @@ import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { HttpError, json, must } from "../lib/http.js";
-import { one } from "../lib/db.js";
+import { one, run } from "../lib/db.js";
+import {
+  checkCvLink,
+  composeApplication,
+  later,
+  sendMail,
+  signCvLink,
+} from "../lib/notify.js";
 import { canEditContent, canManageJobs } from "../lib/permissions.js";
 
 /** What the admin may upload, and how big. */
@@ -196,8 +203,7 @@ export default {
       cvPath = relative.replace(/^applications\//, "");
     }
 
-    const { run } = await import("../lib/db.js");
-    await run(
+    const result = await run(
       `insert into applications
          (created_at, job, first_name, last_name, email, phone, qualification,
           experience, ctc, preference, cv_path, cv_name, handled)
@@ -219,6 +225,31 @@ export default {
     );
 
     json(response, 201, { ok: true });
+
+    /* HR, if anybody is listening.
+     *
+     * MAIL_TO is the off switch and always was: unset it and applications are
+     * silent, which means the Applications screen is the only place a CV ever
+     * appears. A decision somebody made, reversible by setting it again. */
+    later(async () => {
+      if (!env.MAIL_TO) {
+        console.log(`mail disabled (no MAIL_TO) — application ${result.insertId} is in the panel only`);
+        return;
+      }
+      const row = await one(
+        `select id, job, first_name, last_name, email, phone, qualification,
+                experience, ctc, preference, cv_path, cv_name
+           from applications where id = ?`,
+        [result.insertId],
+        env,
+      );
+      if (!row) return;
+      const link = row.cv_path ? signCvLink(row.id, env) : null;
+      const mail = composeApplication(row, link, env);
+      /* Reply goes to the applicant, not to the sending mailbox — otherwise
+         answering an application emails ourselves. */
+      await sendMail(env.MAIL_TO, mail.subject, mail.text, row.email, env);
+    });
   },
 
   /**
@@ -233,7 +264,21 @@ export default {
    * skimming these, not collecting them.
    */
   "GET /api/applications/:id/cv": async (request, response, { env, actor }) => {
-    must(canManageJobs(actor), "Only HR can read a CV.");
+    /* Two ways in. HR signed into the panel, or a signed link from the email
+       HR was sent — which is what the Storage signed URL used to be, rebuilt
+       because there is no bucket to sign against any more.
+       
+       The token is the application id and an expiry, signed with
+       SIGNING_SECRET. That is the session cookie's secret too, so changing it
+       to sign everybody out also kills every outstanding CV link — which is
+       the right behaviour for a credential sitting in an inbox. */
+    const signed = checkCvLink(
+      request.params.id,
+      request.query.get("t"),
+      request.query.get("s"),
+      env,
+    );
+    if (!signed) must(canManageJobs(actor), "Only HR can read a CV.");
 
     const row = await one(
       "select cv_path, cv_name from applications where id = ?",

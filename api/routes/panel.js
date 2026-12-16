@@ -17,6 +17,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join, normalize, resolve, sep } from "node:path";
 import { HttpError, json, must } from "../lib/http.js";
 import { all, one, run, transaction } from "../lib/db.js";
+import { composeAssignment, later, sendMail } from "../lib/notify.js";
 import {
   canAssignLeads,
   canManageJobs,
@@ -160,6 +161,39 @@ export default {
       env,
     );
     json(response, 201, { task });
+
+    /* lead_tasks_notify, which told whoever owns the lead. Same shape as the
+       assignment mail and for the same reason: the task is already saved, so
+       a failed send loses a notice and not the task. */
+    later(async () => {
+      const lead = await one(
+        `select id, name, phone, email, company, product, quantity, city,
+                enquiry_type, message, source, status, priority, assigned_to
+           from enquiries where id = ?`,
+        [input.enquiry_id],
+        env,
+      );
+      if (!lead?.assigned_to) return;
+
+      const [to, by] = await Promise.all([
+        one("select email from profiles where id = ?", [lead.assigned_to], env),
+        actor ? one("select email from profiles where id = ?", [actor.id], env) : null,
+      ]);
+      if (!to?.email || !to.email.includes("@") || to.email.startsWith("no-email@")) return;
+
+      const mail = composeAssignment(
+        {
+          kind: "task",
+          to: to.email,
+          by: by?.email ?? null,
+          lead,
+          action: input.action,
+          due_on: input.due_on ?? null,
+        },
+        env,
+      );
+      await sendMail(to.email, mail.subject, mail.text, undefined, env);
+    });
   },
 
   /**

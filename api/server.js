@@ -123,6 +123,10 @@ const PUBLIC = new Set([
   /* Asking for an account. The person has no account yet, which is the
      point, and the row grants nothing until a super admin decides. */
   "POST /api/public/access-requests",
+  /* The CV link in HR's email carries its own signature and checks it, so it
+     cannot require a session — the whole point is that it opens from an
+     inbox. Without a valid token the handler still demands canManageJobs. */
+  "GET /api/applications/:id/cv",
 ]);
 
 const match = router(routes);

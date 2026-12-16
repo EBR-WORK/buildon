@@ -217,14 +217,34 @@ file on the disk every time somebody changes their mind on the last screen,
 and nothing points at it to say so.
 - [ ] Serve them, with the same URLs the pages already use where possible
 
-### 6. Edge functions → API
-- [ ] send-email
-- [ ] enquiry-email
-- [ ] create-admin
+### 6. Edge functions → API — PARTLY DONE (2026-12-16)
+- [x] enquiry-email → `api/lib/notify.js`. Odoo and the three emails, same
+      behaviour, including the parts that look like omissions: an enquiry goes
+      to Odoo and is NOT emailed, and applications are silent while `MAIL_TO`
+      is unset.
+- [x] send-email — the transport is there (`sendMail`, through the same Apps
+      Script web app). The SMTP fallback is gone: it sent as whichever personal
+      mailbox owned the app password, which is the wrong name on the envelope.
+      `WEBHOOK_SECRET` is no longer needed, since nothing posts in from outside.
+- [ ] create-admin — still Supabase only. `AccessRequests` and `TeamEditor`
+      both call it to make an account and email the credentials, and the
+      password-reset half of `src/lib/cms/auth.ts` goes with it.
 
-### 7. Lead alerts and Odoo
-- [ ] The two notify triggers become API code on save
-- [ ] `ODOO_WEBHOOK_URL`, `MAIL_*`
+### 7. Lead alerts and Odoo — DONE (2026-12-16)
+- [x] The notify triggers are API code on save: enquiry → Odoo, application →
+      HR, assignment → the salesperson, task → the same. Each runs in
+      `later()`, after the answer has gone out, as the webhook did — so a slow
+      Odoo never makes a visitor wait.
+- [x] The signed CV link is rebuilt with HMAC. Storage made a 30-day signed URL
+      and there is no bucket to sign against now; the token is the application
+      id and an expiry under `SIGNING_SECRET`, so signing everybody out also
+      kills every outstanding link in an inbox.
+- [x] Mail retries three times, widening. Odoo deliberately does not — a retry
+      puts the same lead in the CRM twice, and nothing there deduplicates.
+- [ ] `ODOO_WEBHOOK_URL`, `MAIL_WEBAPP_URL`, `MAIL_WEBAPP_SECRET`, `MAIL_TO`,
+      `PANEL_URL` — from Supabase → Edge Functions → Secrets. **Until these are
+      in `.env.local` nothing is sent**, and each path says so in the log
+      rather than failing quietly.
 
 ### 8. Auto-publish
 - [ ] Replace the Netlify build hook with a rebuild script on the server

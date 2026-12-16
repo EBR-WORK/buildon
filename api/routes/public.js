@@ -18,7 +18,8 @@
  */
 
 import { HttpError, json } from "../lib/http.js";
-import { all, run } from "../lib/db.js";
+import { all, one, run } from "../lib/db.js";
+import { later, pushToOdoo } from "../lib/notify.js";
 
 /** The caps from the insert policy in 0003, to the character. */
 const LIMITS = {
@@ -179,5 +180,23 @@ export default {
     );
 
     json(response, 201, { ok: true });
+
+    /* Odoo, after the visitor has been answered.
+     *
+     * The webhook this replaces ran separately from the insert, so a slow
+     * Odoo never made anybody wait and a failure lost a notification rather
+     * than a lead. Awaiting it here would put a fifteen-second timeout
+     * between pressing Send and seeing "thank you".
+     */
+    later(async () => {
+      const row = await one(
+        `select id, created_at, name, email, phone, message, company,
+                enquiry_type, product, quantity, city, country, source, page
+           from enquiries where id = ?`,
+        [result.insertId],
+        env,
+      );
+      if (row) await pushToOdoo(row, env);
+    });
   },
 };

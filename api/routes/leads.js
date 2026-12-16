@@ -16,6 +16,7 @@
 
 import { HttpError, json, must } from "../lib/http.js";
 import { all, one, run, transaction } from "../lib/db.js";
+import { composeAssignment, later, sendMail } from "../lib/notify.js";
 import {
   canAssignLeads,
   Refused,
@@ -204,6 +205,10 @@ export default {
       throw new HttpError(400, `Priority must be one of: ${PRIORITY.join(", ")}.`);
     }
 
+    /* Who held it before this request, read inside the transaction and used
+       after it to decide whether anybody needs telling. */
+    let before = null;
+
     await transaction(async (connection) => {
       const [[lead]] = await connection.query(
         "select id, assigned_to, status, place_id, archived, priority from enquiries where id = ? for update",
@@ -271,6 +276,7 @@ export default {
       guardReassignment(actor, lead, changes);
       guardOwnedLead(actor, lead, changes);
 
+      before = lead.assigned_to;
       const handover =
         "assigned_to" in changes && changes.assigned_to !== lead.assigned_to;
 
@@ -355,6 +361,32 @@ export default {
 
     const lead = await one(`select ${COLUMNS} from enquiries where id = ?`, [request.params.id], env);
     json(response, 200, { lead });
+
+    /* The person it was just handed to, if it was handed to anybody.
+     *
+     * enquiries_notify_assignment was a trigger on UPDATE. It ran after the
+     * row was written, which is what this keeps: the panel's save does not
+     * wait on a mail server, and a mail that fails loses a notice rather than
+     * an assignment. The bell in the panel shows it either way. */
+    if ("assigned_to" in changes && changes.assigned_to && changes.assigned_to !== before) {
+      later(async () => {
+        const [to, by] = await Promise.all([
+          one("select email from profiles where id = ?", [changes.assigned_to], env),
+          actor ? one("select email from profiles where id = ?", [actor.id], env) : null,
+        ]);
+        /* A profile with no address, or the placeholder a hand-entered lead
+           carries. Neither is an error — the bell still shows it. */
+        if (!to?.email || !to.email.includes("@") || to.email.startsWith("no-email@")) {
+          console.log(`no address for ${changes.assigned_to} — notice is in the panel only`);
+          return;
+        }
+        const mail = composeAssignment(
+          { kind: "assignment", to: to.email, by: by?.email ?? null, lead },
+          env,
+        );
+        await sendMail(to.email, mail.subject, mail.text, undefined, env);
+      });
+    }
   },
 
   /**
