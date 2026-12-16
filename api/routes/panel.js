@@ -1,0 +1,316 @@
+/**
+ * The rest of the admin panel: applications, access requests, presales tasks,
+ * notes, notification state and settings.
+ *
+ * Grouped in one file because each is a handful of endpoints over one table
+ * and splitting them would put more in the imports than in the handlers. The
+ * two that are genuinely their own thing — content and leads — have their own
+ * files.
+ *
+ * Every column list here is copied from the real schema rather than guessed.
+ * That sounds like a small point and was not: lead_events has `actor_id` and
+ * not `actor`, which cost two rounds of a 500 that said nothing useful,
+ * because the mistake reads perfectly well.
+ */
+
+import { HttpError, json, must } from "../lib/http.js";
+import { all, one, run, transaction } from "../lib/db.js";
+import {
+  canAssignLeads,
+  canManageJobs,
+  canSeeAllLeads,
+  guardLastSuperAdmin,
+  isSuperAdmin,
+  leadScope,
+  ROLES,
+} from "../lib/permissions.js";
+
+const ACCESS_STATUS = ["pending", "approved", "declined"];
+
+export default {
+  /* ---------------------------------------------------------- applications */
+
+  /**
+   * Job applications. HR and the super admin only.
+   *
+   * cv_path is sent, the file is not. It names a PDF in UPLOADS_DIR, outside
+   * public_html, and whoever wants it asks for it through the download
+   * endpoint — which checks the same permission again rather than trusting
+   * that the only way to learn a path was this list.
+   */
+  "GET /api/applications": async (request, response, { env, actor }) => {
+    must(canManageJobs(actor), "Only HR can see applications.");
+    const rows = await all(
+      `select id, created_at, job, first_name, last_name, email, phone,
+              qualification, experience, ctc, preference, cv_path, cv_name,
+              handled, handled_at, handled_by, note
+         from applications order by created_at desc`,
+      [],
+      env,
+    );
+    json(response, 200, { applications: rows });
+  },
+
+  "PATCH /api/applications/:id": async (request, response, { env, actor, input }) => {
+    must(canManageJobs(actor), "Only HR can change applications.");
+
+    const sets = [];
+    const params = [];
+    if ("handled" in input) {
+      sets.push("handled = ?", "handled_at = ?", "handled_by = ?");
+      params.push(input.handled ? 1 : 0, input.handled ? new Date() : null, input.handled ? actor?.id ?? null : null);
+    }
+    if ("note" in input) {
+      sets.push("note = ?");
+      params.push(input.note || null);
+    }
+    if (!sets.length) throw new HttpError(400, "Nothing to change.");
+
+    const result = await run(
+      `update applications set ${sets.join(", ")} where id = ?`,
+      [...params, request.params.id],
+      env,
+    );
+    if (!result.affectedRows) throw new HttpError(404, "No such application.");
+    json(response, 200, { ok: true });
+  },
+
+  /* -------------------------------------------------------- access requests */
+
+  /** Somebody asking for a panel account. Super admin only, both ways. */
+  "GET /api/access-requests": async (request, response, { env, actor }) => {
+    must(isSuperAdmin(actor), "Only a super admin can see access requests.");
+    const rows = await all(
+      "select id, created_at, email, name, requested_role, note, status, decided_at, decided_by from access_requests order by created_at desc",
+      [],
+      env,
+    );
+    json(response, 200, { requests: rows });
+  },
+
+  "PATCH /api/access-requests/:id": async (request, response, { env, actor, input }) => {
+    must(isSuperAdmin(actor), "Only a super admin can decide access requests.");
+    if (!ACCESS_STATUS.includes(input.status)) {
+      throw new HttpError(400, `Status must be one of: ${ACCESS_STATUS.join(", ")}.`);
+    }
+    const result = await run(
+      "update access_requests set status = ?, decided_at = utc_timestamp(6), decided_by = ? where id = ?",
+      [input.status, actor?.id ?? null, request.params.id],
+      env,
+    );
+    if (!result.affectedRows) throw new HttpError(404, "No such request.");
+    json(response, 200, { ok: true });
+  },
+
+  /* ---------------------------------------------------------- presales tasks */
+
+  /**
+   * The follow-ups presales sets on a lead.
+   *
+   * Scoped the same way the leads are: a task names a lead, so being able to
+   * read the task is being able to learn something about a lead. Joining
+   * through enquiries with leadScope is what keeps those two answers the same
+   * — rather than a separate rule here that could drift from the one there.
+   */
+  "GET /api/tasks": async (request, response, { env, actor }) => {
+    const scope = leadScope(actor);
+    const rows = await all(
+      `select t.id, t.enquiry_id, t.action, t.due_on, t.done, t.done_at,
+              t.done_by, t.created_by, t.created_at
+         from lead_tasks t
+         join enquiries e on e.id = t.enquiry_id
+        where ${scope.sql.replace(/\b(assigned_to)\b/g, "e.$1")}
+        order by t.due_on is null, t.due_on, t.created_at desc`,
+      scope.params,
+      env,
+    );
+    json(response, 200, { tasks: rows });
+  },
+
+  "POST /api/tasks": async (request, response, { env, actor, input }) => {
+    must(canSeeAllLeads(actor) || canAssignLeads(actor), "You cannot add a task.");
+    if (!input.enquiry_id || !input.action) {
+      throw new HttpError(400, "A task needs a lead and something to do.");
+    }
+    const result = await run(
+      "insert into lead_tasks (enquiry_id, action, due_on, created_by, created_at) values (?, ?, ?, ?, utc_timestamp(6))",
+      [input.enquiry_id, String(input.action).slice(0, 500), input.due_on || null, actor?.id ?? null],
+      env,
+    );
+    json(response, 201, { id: result.insertId });
+  },
+
+  "PATCH /api/tasks/:id": async (request, response, { env, actor, input }) => {
+    must(canSeeAllLeads(actor) || canAssignLeads(actor), "You cannot change a task.");
+    if (!("done" in input)) throw new HttpError(400, "Nothing to change.");
+    const result = await run(
+      "update lead_tasks set done = ?, done_at = ?, done_by = ? where id = ?",
+      [
+        input.done ? 1 : 0,
+        input.done ? new Date() : null,
+        input.done ? actor?.id ?? null : null,
+        request.params.id,
+      ],
+      env,
+    );
+    if (!result.affectedRows) throw new HttpError(404, "No such task.");
+    json(response, 200, { ok: true });
+  },
+
+  /* ----------------------------------------------------------- lead notes */
+
+  "GET /api/leads/:id/notes": async (request, response, { env, actor }) => {
+    const scope = leadScope(actor);
+    const lead = await one(
+      `select id from enquiries where id = ? and ${scope.sql}`,
+      [request.params.id, ...scope.params],
+      env,
+    );
+    if (!lead) throw new HttpError(404, "No such lead.");
+    const rows = await all(
+      "select id, enquiry_id, author_id, body, created_at from enquiry_notes where enquiry_id = ? order by created_at",
+      [request.params.id],
+      env,
+    );
+    json(response, 200, { notes: rows });
+  },
+
+  "POST /api/leads/:id/notes": async (request, response, { env, actor, input }) => {
+    const scope = leadScope(actor);
+    const lead = await one(
+      `select id from enquiries where id = ? and ${scope.sql}`,
+      [request.params.id, ...scope.params],
+      env,
+    );
+    if (!lead) throw new HttpError(404, "No such lead.");
+    const text = String(input.body ?? "").trim();
+    if (!text) throw new HttpError(400, "A note needs something in it.");
+
+    const result = await run(
+      "insert into enquiry_notes (enquiry_id, author_id, body, created_at) values (?, ?, ?, utc_timestamp(6))",
+      [request.params.id, actor?.id ?? null, text.slice(0, 5000)],
+      env,
+    );
+    json(response, 201, { id: result.insertId });
+  },
+
+  /* -------------------------------------------------------- notifications */
+
+  /**
+   * What this person has seen and dismissed.
+   *
+   * Per user by definition, so there is no permission to check beyond being
+   * signed in — and no way to ask about somebody else, because the user id
+   * comes from the session rather than from the request.
+   */
+  "GET /api/notifications/state": async (request, response, { env, actor }) => {
+    if (!actor) throw new HttpError(401, "Please sign in.");
+    const [reads, dismissed] = await Promise.all([
+      all("select stream, seen_at from notification_reads where user_id = ?", [actor.id], env),
+      all("select stream, item_id from notification_dismissed where user_id = ?", [actor.id], env),
+    ]);
+    json(response, 200, { reads, dismissed });
+  },
+
+  "PUT /api/notifications/seen/:stream": async (request, response, { env, actor }) => {
+    if (!actor) throw new HttpError(401, "Please sign in.");
+    await run(
+      "insert into notification_reads (user_id, stream, seen_at, updated_at) values (?, ?, utc_timestamp(6), utc_timestamp(6)) " +
+        "on duplicate key update seen_at = utc_timestamp(6), updated_at = utc_timestamp(6)",
+      [actor.id, request.params.stream],
+      env,
+    );
+    json(response, 200, { ok: true });
+  },
+
+  "PUT /api/notifications/dismiss/:stream/:item": async (request, response, { env, actor }) => {
+    if (!actor) throw new HttpError(401, "Please sign in.");
+    await run(
+      "insert into notification_dismissed (user_id, stream, item_id, dismissed_at) values (?, ?, ?, utc_timestamp(6)) " +
+        "on duplicate key update dismissed_at = utc_timestamp(6)",
+      [actor.id, request.params.stream, request.params.item],
+      env,
+    );
+    json(response, 200, { ok: true });
+  },
+
+  /* ------------------------------------------------------------- settings */
+
+  "GET /api/settings": async (request, response, { env, actor }) => {
+    must(isSuperAdmin(actor), "Only a super admin can read settings.");
+    const rows = await all("select `key`, `value`, updated_at from settings order by `key`", [], env);
+    json(response, 200, { settings: rows });
+  },
+
+  "PUT /api/settings/:key": async (request, response, { env, actor, input }) => {
+    must(isSuperAdmin(actor), "Only a super admin can change settings.");
+    await run(
+      "insert into settings (`key`, `value`, updated_at, updated_by) values (?, ?, utc_timestamp(6), ?) " +
+        "on duplicate key update `value` = values(`value`), updated_at = utc_timestamp(6), updated_by = values(updated_by)",
+      [request.params.key, String(input.value ?? ""), actor?.id ?? null],
+      env,
+    );
+    json(response, 200, { ok: true });
+  },
+
+  /* --------------------------------------------------------------- people */
+
+  /**
+   * Change somebody's role, or remove them.
+   *
+   * The count and the write are in one transaction on purpose. Counting
+   * outside it is a race that only shows up when two super admins act at the
+   * same moment — which is exactly the moment the rule exists for.
+   */
+  "PATCH /api/staff/:id": async (request, response, { env, actor, input }) => {
+    must(isSuperAdmin(actor), "Only a super admin can change roles.");
+    if (!ROLES.includes(input.role)) {
+      throw new HttpError(400, `Role must be one of: ${ROLES.join(", ")}.`);
+    }
+
+    await transaction(async (connection) => {
+      const [[target]] = await connection.query(
+        "select id, role from profiles where id = ? for update",
+        [request.params.id],
+      );
+      if (!target) throw new HttpError(404, "No such person.");
+
+      const [[count]] = await connection.query(
+        "select count(*) as n from profiles where role = 'super_admin'",
+      );
+      guardLastSuperAdmin(target, { role: input.role }, count.n);
+
+      await connection.query("update profiles set role = ? where id = ?", [
+        input.role,
+        request.params.id,
+      ]);
+    }, env);
+
+    json(response, 200, { ok: true });
+  },
+
+  "DELETE /api/staff/:id": async (request, response, { env, actor }) => {
+    must(isSuperAdmin(actor), "Only a super admin can remove people.");
+
+    await transaction(async (connection) => {
+      const [[target]] = await connection.query(
+        "select id, role from profiles where id = ? for update",
+        [request.params.id],
+      );
+      if (!target) throw new HttpError(404, "No such person.");
+
+      const [[count]] = await connection.query(
+        "select count(*) as n from profiles where role = 'super_admin'",
+      );
+      guardLastSuperAdmin(target, null, count.n);
+
+      /* The profile goes; the users row goes with it, because an account that
+         can still sign in but has no profile is a door with no room behind
+         it — and the login refuses it anyway. */
+      await connection.query("delete from profiles where id = ?", [request.params.id]);
+      await connection.query("delete from users where id = ?", [request.params.id]);
+    }, env);
+
+    json(response, 200, { ok: true });
+  },
+};

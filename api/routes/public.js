@@ -1,0 +1,126 @@
+/**
+ * What the website itself calls — no sign-in, anybody.
+ *
+ * Two things reach this: the enquiry form on every page, and the branch list
+ * that form asks for once a product is chosen. They were a public INSERT
+ * policy and a public SELECT policy on Supabase; here they are two endpoints,
+ * and the length caps that policy carried are carried here instead.
+ *
+ * WHAT THE POLICY DID THAT HAS TO BE REDONE BY HAND
+ *
+ * The insert policy ended with `handled = false and handled_at is null and
+ * handled_by is null and note is null` — an enquiry may not arrive
+ * pre-marked as dealt with. That is not validation, it is a lock: without it
+ * anybody could post a lead that the desk would never see because it already
+ * looked handled. Here it is the column list — those columns are simply not
+ * writable from outside, which is the same rule stated as "cannot" rather
+ * than "must not".
+ */
+
+import { HttpError, json } from "../lib/http.js";
+import { all, run } from "../lib/db.js";
+
+/** The caps from the insert policy in 0003, to the character. */
+const LIMITS = {
+  name: [2, 120],
+  email: [5, 200],
+  phone: [6, 40],
+  message: [10, 5000],
+  company: [0, 200],
+  enquiry_type: [0, 100],
+  product: [0, 120],
+  source: [0, 60],
+  page: [0, 300],
+  city: [0, 120],
+  country: [0, 80],
+};
+
+const trimmed = (value) => (typeof value === "string" ? value.trim() : "");
+
+export default {
+  /**
+   * The branches the enquiry form offers.
+   *
+   * Active only, and only id and name — which is every column the table has
+   * besides the flag. A branch switched off disappears from the form the same
+   * way it disappears from the admin's dropdown.
+   */
+  "GET /api/public/branches": async (request, response, { env }) => {
+    const rows = await all(
+      "select id, name from places where active = 1 order by name",
+      [],
+      env,
+    );
+    json(response, 200, { branches: rows });
+  },
+
+  /**
+   * An enquiry from the website.
+   *
+   * Returns nothing about the row it made. The visitor does not need the id
+   * and giving it out would let somebody count the company's leads by
+   * submitting one.
+   */
+  "POST /api/public/enquiries": async (request, response, { env, input }) => {
+    const entry = {
+      name: trimmed(input.name),
+      email: trimmed(input.email),
+      phone: trimmed(input.phone),
+      message: trimmed(input.message),
+      company: trimmed(input.company),
+      enquiry_type: trimmed(input.enquiryType ?? input.enquiry_type),
+      product: trimmed(input.product),
+      source: trimmed(input.source),
+      page: trimmed(input.page),
+      city: trimmed(input.city),
+      country: trimmed(input.country),
+    };
+
+    for (const [field, [min, max]] of Object.entries(LIMITS)) {
+      const length = entry[field].length;
+      if (length === 0 && min === 0) continue;
+      if (length < min || length > max) {
+        throw new HttpError(400, `${field} must be between ${min} and ${max} characters.`);
+      }
+    }
+
+    /* A whole positive number of tons, or nothing. The policy allowed 1 to
+       100000 and the column has no check of its own, so it is enforced here. */
+    const typed = Number(input.quantity);
+    const quantity = Number.isInteger(typed) && typed >= 1 && typed <= 100000 ? typed : null;
+
+    /* The branch the visitor chose, matched against the table rather than
+       trusted: an id from a form is an id somebody can type. */
+    let placeId = null;
+    if (input.placeId ?? input.place_id) {
+      const wanted = Number(input.placeId ?? input.place_id);
+      const rows = await all("select id from places where id = ? and active = 1", [wanted], env);
+      placeId = rows.length ? wanted : null;
+    }
+
+    await run(
+      `insert into enquiries
+         (name, email, phone, message, company, enquiry_type, product, quantity,
+          city, country, source, page, place_id, status, priority, handled, archived, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 0, 0, utc_timestamp(6), utc_timestamp(6))`,
+      [
+        entry.name,
+        entry.email,
+        entry.phone,
+        entry.message,
+        entry.company || null,
+        entry.enquiry_type || null,
+        entry.product || null,
+        quantity,
+        entry.city || null,
+        entry.country || null,
+        entry.source || null,
+        entry.page || null,
+        placeId,
+      ],
+      env,
+    );
+
+    json(response, 201, { ok: true });
+  },
+};

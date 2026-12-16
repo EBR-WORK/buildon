@@ -119,8 +119,35 @@ MySQL does not allow at all. The generator exits rather than emit one.
 - [x] **Content** — read all / read one / save with history / list versions
 - [x] **Leads** — list, one, changes-since (the tracker's polling), patch
       with both guards, events, places, staff
-- [ ] Applications, access requests, notifications, presales tasks, settings
-- [ ] Enquiry submit (the public form) and the uploads endpoints
+- [x] **Applications, access requests, tasks, notes, notifications, settings,
+      people** — `api/routes/panel.js`
+- [x] **The public form** — `api/routes/public.js`: the enquiry endpoint and
+      the branch list, with the insert policy's length caps carried across to
+      the character
+- [ ] The uploads endpoints — serve a CV to whoever may read it, take a new one
+- [ ] Wire the panel's 24 files to the API instead of to Supabase
+
+Role checks, against the real database with three throwaway accounts:
+
+  |              | applications | access-requests | settings |
+  | hr           | 200          | 403             | 403      |
+  | sales        | 403          | 403             | 403      |
+  | super_admin  | 200          | 200             | 200      |
+
+The public enquiry endpoint keeps the lock the insert policy had. That policy
+ended `handled = false and handled_at is null and note is null` — not
+validation but a lock, because without it anybody could post a lead the desk
+would never look at because it already appeared dealt with. Here those columns
+are simply not writable from outside: a request sending `handled: true` and a
+`note` stored neither, and was checked doing so.
+
+guardLastSuperAdmin, in isolation:
+
+  demote the last super admin      REFUSED
+  delete the last super admin      REFUSED
+  demote one of two                allowed
+  change a super admin's place     allowed
+  delete somebody who is not one   allowed
 
 Tested against the real Hostinger database with two throwaway accounts, one
 `sales` and one `presales`, then removed. Every lead now matches the export

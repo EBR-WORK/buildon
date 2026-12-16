@@ -15,6 +15,8 @@ import { close, one, settings } from "./lib/db.js";
 import { actorFor, body, handle, HttpError, json, mustBeStaff, router } from "./lib/http.js";
 import content from "./routes/content.js";
 import leads from "./routes/leads.js";
+import panel from "./routes/panel.js";
+import publicRoutes from "./routes/public.js";
 
 const env = settings(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const PORT = Number(env.PORT ?? 3000);
@@ -90,6 +92,8 @@ const routes = {
   },
   ...content,
   ...leads,
+  ...panel,
+  ...publicRoutes,
 };
 
 /**
@@ -108,6 +112,9 @@ const PUBLIC = new Set([
      and a visitor reads the pages it made. */
   "GET /api/content",
   "GET /api/content/:key",
+  /* The website's own form and the list it needs. Anybody, by design. */
+  "GET /api/public/branches",
+  "POST /api/public/enquiries",
 ]);
 
 const match = router(routes);
