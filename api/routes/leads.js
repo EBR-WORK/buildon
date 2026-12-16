@@ -65,13 +65,31 @@ export default {
    */
   "GET /api/leads": async (request, response, { env, actor }) => {
     const scope = leadScope(actor);
-    const archived = request.query.get("archived") === "true";
-    const limit = Math.min(Number(request.query.get("limit") ?? 200), 500);
+
+    /**
+     * Archived leads come too, unless asked otherwise.
+     *
+     * The pre-migration query had no archived filter at all: it fetched
+     * everything and the screen split it into tabs. Defaulting to
+     * `archived = 0` here emptied the Archived tab permanently and made
+     * "Restore" unreachable, because the row was never in the list to
+     * restore — and left the dashboard, which has no such filter, counting
+     * leads the leads screen could not show.
+     */
+    const archived = request.query.get("archived");
+    const filter =
+      archived === "true" ? " and archived = 1" : archived === "false" ? " and archived = 0" : "";
+
+    const limit = Math.min(Number(request.query.get("limit") ?? 500), 500);
 
     const rows = await all(
-      `select ${COLUMNS} from enquiries where ${scope.sql} and archived = ? ` +
-        "order by created_at desc limit ?",
-      [...scope.params, archived ? 1 : 0, limit],
+      `select ${COLUMNS} from enquiries where ${scope.sql}${filter} ` +
+        /* Unassigned first, then newest. Opening this list is "what has
+           nobody picked up", and sorting by date alone buries that under
+           everything already in hand. For a salesperson, whose rows are all
+           assigned, the first key is constant and the second does the work. */
+        "order by assigned_to is null desc, created_at desc limit ?",
+      [...scope.params, limit],
       env,
     );
     json(response, 200, { leads: rows, scope: canSeeAllLeads(actor) ? "all" : "mine" });

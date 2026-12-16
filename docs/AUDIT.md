@@ -63,7 +63,7 @@ assigning while setting a status explicitly keeps the status that was asked
 for, because the trigger compared `new.status` and somebody who names one
 means it.
 
-### 4. The archive is unreachable — *reported*
+### 4. ~~The archive is unreachable~~ — FIXED
 `listLeads()` does not ask for archived leads and the endpoint defaults to
 excluding them. The old query fetched everything and split it in the browser.
 The **Archived** tab is always empty and "Restore" cannot be reached, because
@@ -71,6 +71,16 @@ the row is never in the list to restore.
 
 `GET /api/dashboard` has no such filter, so the dashboard still counts archived
 leads. The two screens now disagree.
+
+**Fixed**, and the leads half of #20 with it — the same query. Archived leads
+come back by default again, as they did before the migration, and the tabs
+split one list as they were written to. `?archived=true|false` narrows it for
+anything that wants to.
+
+Checked end to end: archiving lead 24 keeps it in the default list (43, one
+archived), `?archived=true` returns just it, `?archived=false` returns the
+other 42, and Restore puts it back. The ordering is back too — unassigned
+first, then newest, which is what "what has nobody picked up" needs.
 
 ### 5. A deleted application leaves its CV on the disk for ever — *verified*
 `DELETE /api/applications/:id` removes the row only, though its own docstring

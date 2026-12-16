@@ -89,6 +89,9 @@ export type LeadNote = {
 };
 
 export async function listLeads(): Promise<Lead[]> {
+  /* Everything, archived included — the tabs on the leads screen are a split
+     of one list, and asking the server to pre-filter is what made the
+     Archived tab permanently empty. */
   const { leads } = await api<{ leads: Lead[] }>("/api/leads", { query: { limit: 500 } });
   return leads;
 }
