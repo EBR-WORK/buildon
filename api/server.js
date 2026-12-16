@@ -145,9 +145,26 @@ const ALLOWED_ORIGINS = new Set(
     .filter(Boolean),
 );
 
+/**
+ * In development, any localhost port.
+ *
+ * Next picks the next free port when its usual one is taken, so a dev server
+ * can be on 3000 one day and 3008 the next — and a fixed list turns that into
+ * "Failed to fetch" with nothing in it to say the port is why. Which happened.
+ *
+ * Only in development, and only for localhost. In production the list is the
+ * list: the site and the API share an origin there and this does nothing.
+ */
+const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+function allowed(origin) {
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  return env.NODE_ENV === "development" && LOCAL.test(origin);
+}
+
 function cors(request, response) {
   const origin = request.headers.origin;
-  if (!origin || !ALLOWED_ORIGINS.has(origin)) return;
+  if (!origin || !allowed(origin)) return;
   response.setHeader("Access-Control-Allow-Origin", origin);
   response.setHeader("Access-Control-Allow-Credentials", "true");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
