@@ -216,6 +216,29 @@ export default {
       guardReassignment(actor, lead, changes);
       guardOwnedLead(actor, lead, changes);
 
+      const handover =
+        "assigned_to" in changes && changes.assigned_to !== lead.assigned_to;
+
+      /**
+       * Assigning a lead is what makes it "assigned".
+       *
+       * lead_assignment_status() did this and was not migrated, so assigned
+       * leads kept status 'new': the Assigned tab was permanently empty, its
+       * badge read 0, and every pipeline figure on the dashboard was wrong.
+       * The panel still deliberately omits `status` when assigning, because
+       * the database decided it — so it has to keep deciding it.
+       *
+       * Against the status AFTER this request's own changes, exactly as the
+       * trigger compared `new.status`: somebody setting a status explicitly
+       * in the same breath means it.
+       */
+      if (handover) {
+        const after = "status" in changes ? changes.status : lead.status;
+        if (changes.assigned_to && after === "new") changes.status = "assigned";
+        /* Handed back goes to the unassigned pile where marketing looks. */
+        if (!changes.assigned_to && after === "assigned") changes.status = "new";
+      }
+
       const sets = [];
       const params = [];
       for (const [key, value] of Object.entries(changes)) {
@@ -223,11 +246,17 @@ export default {
         params.push(typeof value === "boolean" ? (value ? 1 : 0) : value);
       }
 
-      /* Stamping the handover is what assigned_by and assigned_at are for,
-         and the trigger that used to do it is not coming with us. */
-      if ("assigned_to" in changes && changes.assigned_to !== lead.assigned_to) {
-        sets.push("assigned_by = ?", "assigned_at = utc_timestamp(6)");
-        params.push(actor?.id ?? null);
+      /* The handover stamps, cleared on a handback rather than set.
+         enquiry_mark_assigned() wrote `case when new.assigned_to is null then
+         null else ...`; setting them unconditionally made a handed-back lead
+         read as "assigned to nobody, by someone, just now". */
+      if (handover) {
+        if (changes.assigned_to) {
+          sets.push("assigned_by = ?", "assigned_at = utc_timestamp(6)");
+          params.push(actor?.id ?? null);
+        } else {
+          sets.push("assigned_by = NULL", "assigned_at = NULL");
+        }
       }
       sets.push("updated_at = utc_timestamp(6)");
 

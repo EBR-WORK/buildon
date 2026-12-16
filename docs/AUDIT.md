@@ -48,13 +48,20 @@ Checked with real PDFs of three sizes: 0.5 MB and 3 MB both store the CV (the
 3 MB one is exactly the case that used to vanish), and 9 MB answers
 `413 That is larger than 12 MB.`
 
-### 3. Assigning a lead no longer changes its status — *reported*
+### 3. ~~Assigning a lead no longer changes its status~~ — FIXED
 `lead_assignment_status()` flipped `new` → `assigned` on assignment and back on
 handover. It was a trigger and has no replacement. `leads.ts` still deliberately
 omits `status` from the payload because the database used to decide it.
 
 So the **Assigned** tab is permanently empty, its badge reads 0, and every
 pipeline figure on the dashboard is wrong.
+
+**Fixed**, and #17 with it — the same block. Checked against the real
+database: a `new` unassigned lead assigned to somebody becomes `assigned` with
+both stamps set; handed back it returns to `new` with both stamps cleared; and
+assigning while setting a status explicitly keeps the status that was asked
+for, because the trigger compared `new.status` and somebody who names one
+means it.
 
 ### 4. The archive is unreachable — *reported*
 `listLeads()` does not ask for archived leads and the endpoint defaults to
@@ -148,7 +155,7 @@ also lost the previous value.
 Another trigger with no replacement. The column is sent to the panel and will
 be null for everything archived from now on.
 
-### 17. Handing a lead back stamps it as freshly assigned — *reported*
+### 17. ~~Handing a lead back stamps it as freshly assigned~~ — FIXED with #3
 The API sets `assigned_by` and `assigned_at` whenever `assigned_to` changes,
 including to null. The trigger cleared them. A handed-back lead now reads as
 "assigned to nobody, by someone, just now".
