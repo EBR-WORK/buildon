@@ -194,8 +194,27 @@ Four things the tests found that reading the code would not have:
       private, the CVs). Paths kept exactly, so a row's `cv_path` still finds
       its file after the move without rewriting a column. All 10 applications
       that name a CV have one on disk.
-- [ ] Save to `UPLOADS_DIR`, store the path in MySQL
-- [ ] Serve them from the new host
+- [x] **The endpoints** (2026-12-16) — `api/routes/uploads.js`
+
+The two buckets had different rules and the difference survives the move, as
+WHERE the file lands rather than as a policy:
+
+  media         public_html/uploads/media, served by the web server. Putting
+                them behind the API would wake a Node process for every image
+                on every page, to decide something that was never a decision.
+  applications  outside public_html, mode 700, only through the endpoint,
+                which checks canManageJobs every time. The path is a uuid,
+                which makes it hard to guess and does not make it a permission.
+
+Tested: sales asking for a CV 403, HR 200 with the PDF streaming and
+Content-Disposition inline; a file that is not a PDF refused on its bytes, not
+its name; HR refused a media upload (they cannot edit content) and a content
+editor allowed. No multipart — both callers are ours, so a file arrives as the
+raw body or as base64 inside the JSON that describes it.
+
+A job application and its CV go in ONE request. A two-step upload leaves a
+file on the disk every time somebody changes their mind on the last screen,
+and nothing points at it to say so.
 - [ ] Serve them, with the same URLs the pages already use where possible
 
 ### 6. Edge functions → API

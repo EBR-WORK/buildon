@@ -17,6 +17,7 @@ import content from "./routes/content.js";
 import leads from "./routes/leads.js";
 import panel from "./routes/panel.js";
 import publicRoutes from "./routes/public.js";
+import uploads from "./routes/uploads.js";
 
 const env = settings(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const PORT = Number(env.PORT ?? 3000);
@@ -94,6 +95,7 @@ const routes = {
   ...leads,
   ...panel,
   ...publicRoutes,
+  ...uploads,
 };
 
 /**
@@ -115,6 +117,9 @@ const PUBLIC = new Set([
   /* The website's own form and the list it needs. Anybody, by design. */
   "GET /api/public/branches",
   "POST /api/public/enquiries",
+  /* The careers form. The CV rides with it, so there is no upload endpoint
+     a passer-by could fill a disk through. */
+  "POST /api/public/applications",
 ]);
 
 const match = router(routes);
@@ -136,9 +141,13 @@ const server = createServer((request, response) => {
 
     /* The body is read for the methods that carry one, once, so a handler
        cannot forget and so it cannot be read twice. */
-    const input = ["POST", "PUT", "PATCH"].includes(request.method)
-      ? await body(request)
-      : {};
+    /* Routes that take a raw file read the body themselves. Parsing it as
+       JSON first would consume the stream and leave them nothing. */
+    const RAW = new Set(["POST /api/uploads/media"]);
+    const input =
+      ["POST", "PUT", "PATCH"].includes(request.method) && !RAW.has(route.key)
+        ? await body(request)
+        : {};
 
     await route.handler(request, response, { env, actor, input });
   });

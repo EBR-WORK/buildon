@@ -53,3 +53,6 @@ next-env.d.ts
 
 # The Supabase export: every lead and the staff password hashes.
 supabase-export/
+
+# Local scratch copy of the server uploads.
+.local-uploads/
