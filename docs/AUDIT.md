@@ -1,0 +1,190 @@
+# Audit of the migration — what is still wrong
+
+An audit compared every migrated module against its pre-migration version and
+against the API endpoint that now serves it. Three permission defects were
+found, verified against the migrations and fixed in `f1366b9`. These are the
+rest.
+
+Ordered by what they cost, not by how hard they are.
+
+**Verified** means I read the code or the migration and confirmed it myself.
+**Reported** means it comes from the audit and I have not checked it — treat
+it as likely but not certain.
+
+---
+
+## Silent failures — the work looks done and is not
+
+### 1. Editing a lead's details saves nothing, and says it did — *verified*
+`src/lib/cms/leads.ts` sends ten fields; `PATCH /api/leads/:id` accepts six,
+and only one of them (`place_id`) overlaps. The other nine are dropped. Because
+`place_id` is always in the payload the handler never hits "Nothing to change",
+so it answers 200 with the lead and the panel shows the corrected values until
+somebody reloads.
+
+Correcting a phone number is the commonest thing anyone does to a lead.
+
+### 2. Most CVs are thrown away — *verified*
+`body()` caps a JSON request at 1 MB. The CV rides inside that JSON as base64,
+which is a third larger than the file, so a PDF over roughly 730 KB produces a
+body the handler never sees. `applications.ts` catches the 413 and resubmits
+**without the CV**, which was written for a server that refused a bad file —
+not for one that refuses every ordinary one.
+
+The application is saved. The CV is gone. Nobody is told.
+
+### 3. Assigning a lead no longer changes its status — *reported*
+`lead_assignment_status()` flipped `new` → `assigned` on assignment and back on
+handover. It was a trigger and has no replacement. `leads.ts` still deliberately
+omits `status` from the payload because the database used to decide it.
+
+So the **Assigned** tab is permanently empty, its badge reads 0, and every
+pipeline figure on the dashboard is wrong.
+
+### 4. The archive is unreachable — *reported*
+`listLeads()` does not ask for archived leads and the endpoint defaults to
+excluding them. The old query fetched everything and split it in the browser.
+The **Archived** tab is always empty and "Restore" cannot be reached, because
+the row is never in the list to restore.
+
+`GET /api/dashboard` has no such filter, so the dashboard still counts archived
+leads. The two screens now disagree.
+
+### 5. A deleted application leaves its CV on the disk for ever — *verified*
+`DELETE /api/applications/:id` removes the row only, though its own docstring
+says otherwise. The pre-migration code deleted the file and said why:
+"Leaving it would keep someone's personal data in the bucket with nothing left
+pointing at it — unfindable, undeletable through the panel, and still there."
+
+That is now what happens, in `UPLOADS_DIR`, for every deleted application.
+
+---
+
+## Permission drift
+
+### 6. HR can delete applications; the policy said super admin — *reported*
+`canManageJobs` is super_admin + hr. `0007` and `0015` both say delete is
+`is_super_admin()`. Widening, over personal data.
+
+### 7. Sales cannot tick off a task on their own lead — *reported*
+`0014` splits insert from update precisely so they can: creating a task is
+presales's, finishing one is "the person who did the thing says it is done".
+The endpoint checks a role and not the row.
+
+### 8. The leads screen breaks for salespeople — *reported*
+`GET /api/staff` refuses anyone who is not marketing/presales/super_admin, but
+RLS let any staff member read `profiles`. `LeadsTable` loads leads, places and
+staff together, so a 403 on staff takes the whole table down — a salesperson
+sees an error instead of their own leads.
+
+### 9. Reading settings is now super-admin only — *reported*
+`0015` deliberately made it `is_staff()`. Restrictive drift, low impact today
+because `deploy.ts` still reads settings through Supabase.
+
+### 10. A lead can be assigned to the wrong branch, or to nobody — *reported*
+`check_lead_assignee()` raised when the assignee was in a different branch or
+had no profile, and filled in the lead's branch from theirs on first
+assignment. Not migrated. `assigneesFor()` still filters the dropdown and its
+own comment says "a list that merely looked filtered would be the worst of
+both" — which is now what it is.
+
+### 11. Closed branches are offered on new leads — *verified*
+`listLeads`'s companion `listPlaces()` used to ask for active branches only;
+it now shares an endpoint with `listAllPlaces()`, which wants all of them. The
+close dialog promises a closed branch "stops being offered on new leads".
+
+### 12. HR and content editors appear as possible lead owners — *reported*
+The old query restricted the list to sales, marketing, presales and super
+admin. With 10 above, a lead can actually be assigned to a content editor.
+
+---
+
+## The audit trail
+
+### 13. `content_versions` credits the wrong person — *verified*
+The trigger wrote `created_by = old.updated_by` — the archived version is
+credited to whoever **wrote** it. The API writes the person doing the
+overwrite, so "who wrote this" is inverted for everything from now on.
+
+### 14. Website enquiries get no `created` event — *reported*
+`log_lead_change()` fired on insert, so every enquiry from the site started
+its history. Only the manual "add a lead" path writes one now. Leads from the
+website have an empty history.
+
+### 15. Events are written for fields that did not change — *reported*
+The trigger compared old and new; the API logs every key present in the
+request. `assign()` always sends `assigned_to` and `updateLead` always sends
+`place_id`, so edits that changed neither still write an event. The payload
+also lost the previous value.
+
+### 16. `archived_at` and `archived_by` are never set — *reported*
+Another trigger with no replacement. The column is sent to the panel and will
+be null for everything archived from now on.
+
+### 17. Handing a lead back stamps it as freshly assigned — *reported*
+The API sets `assigned_by` and `assigned_at` whenever `assigned_to` changes,
+including to null. The trigger cleared them. A handed-back lead now reads as
+"assigned to nobody, by someone, just now".
+
+---
+
+## Not migrated at all
+
+### 18. Every email and the rebuild hook — *verified*
+`notify_enquiry`, `applications_notify`, `enquiries_notify_assignment`,
+`lead_tasks_notify` and `content_autopublish` were `pg_net` triggers. None has
+a replacement.
+
+So: **a visitor's enquiry notifies nobody**, a job application notifies
+nobody, assignment and task emails do not go out, and saving content does not
+rebuild the site.
+
+This is points 6, 7 and 8 of the migration plan and is known work — it is
+listed here because nothing in the branch says so, and a reader would
+reasonably assume it was done.
+
+---
+
+## Smaller, and latent
+
+### 19. Multi-section content saves are no longer all-or-nothing — *verified*
+The old code checked every section's stamp **before** writing any of them, with
+the reason in a comment: "a conflict on the second section does not leave the
+first one already saved." The new code saves section by section, so it does.
+
+Also: the stamp is only compared when there was one, so a section created by
+somebody else between load and save is overwritten without a conflict.
+
+### 20. Five lists lost their ordering — *reported*
+Leads (unassigned first), access requests (pending first), applications
+(unhandled first), tasks (open first), notes (newest first) — each was a
+deliberate, commented sort. All now fall back to `created_at`. The row limits
+that went with them were dropped too, so applications and tasks are unbounded.
+
+### 21. `addLead` drops the branch and the enquiry type — *reported*
+The function still accepts them; neither is sent and the endpoint has no
+column for them.
+
+### 22. A long value is a 500, not a 400 — *reported*
+`notification_*.stream`, `settings.key` and `access_requests.requested_role`
+are written without a length or null check.
+
+### 23. Three small ones — *reported*
+`listPublicBranches()` is typed as returning `Place[]` but the endpoint omits
+`active`; the CV link's `try/catch` is dead because `window.open` does not
+throw on a 403; `GET /api/leads/changes` reseeds its cursor from the app's
+clock while comparing against the database's, so a drifting DB clock skips
+changes every poll.
+
+---
+
+## Where the audit found nothing
+
+Worth recording, because these were the three most likely places for a silent
+break:
+
+- **Column names** — all 14 tables checked against the real schema. No
+  mismatches beyond the three already fixed.
+- **CHECK constraints** — every constrained write is validated first.
+- **MariaDB JSON** — every write to a JSON column goes through `asJson()` or an
+  explicit stringify.
