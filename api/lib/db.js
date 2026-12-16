@@ -114,6 +114,21 @@ export function rowsWithJson(rows, columns) {
 }
 
 /**
+ * A value on its way INTO a JSON column.
+ *
+ * mysql2 parses a JSON column on the way out, so a row read and then written
+ * back carries an object — and an object interpolated into SQL becomes the
+ * string "[object Object]". MariaDB's json_valid() check refuses that, which
+ * is the only reason it was noticed: without the check it would have been
+ * stored, and a content version would have held five words of nothing.
+ *
+ * Every write to a JSON column goes through this. A string is passed through,
+ * because it is already JSON and re-encoding it would wrap it in quotes.
+ */
+export const asJson = (value) =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+/**
  * Several writes, or none.
  *
  * Used where a guard has to count and then write without another request

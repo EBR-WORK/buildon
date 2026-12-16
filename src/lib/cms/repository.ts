@@ -15,7 +15,7 @@
  */
 
 import { cloneDefaults, type SiteContent } from "./schema";
-import { supabase, isSupabaseConfigured } from "./supabase";
+import { api, ApiError } from "./api";
 
 export interface ContentRepository {
   /** The current content, falling back to the site's own defaults. */
@@ -90,34 +90,49 @@ class BrowserRepository implements ContentRepository {
  * and the symptom — edits that simply are not there any more — gives no hint
  * about what happened. The stamp taken at load is compared before writing.
  */
-class SupabaseRepository implements ContentRepository {
+/**
+ * The content, through our API.
+ *
+ * The shape is unchanged from the Supabase version because the shape was
+ * right: load the six sections, remember what `updated_at` each one had, and
+ * refuse a save when somebody else has moved one since.
+ *
+ * WHAT GOT SIMPLER, AND WHY IT HAD TO BE COMPLICATED BEFORE
+ *
+ * An upsert refused by a row policy came back with no error and no rows — the
+ * policy filtered the write out rather than failing it — so this class had to
+ * count the rows it got back to notice that nothing had been saved. Without
+ * that count, a save by somebody whose access had been removed looked like it
+ * worked.
+ *
+ * The API says 403 instead. The counting is gone, and so is the class of bug
+ * where a new write path forgets to count.
+ */
+class ApiRepository implements ContentRepository {
   readonly destination = "the database";
 
   /** updated_at per section as it was when loaded. Null for a missing row. */
   private stamps = new Map<Section, string | null>();
+
   /** What load() returned, to diff against on save. */
   private loaded: SiteContent | null = null;
 
   async load(): Promise<SiteContent> {
-    const client = this.client();
-    const { data, error } = await client.from("content").select("key, data, updated_at");
-
-    if (error) throw new Error(describe(error.message));
+    const { content: rows, updated } = await api<{
+      content: Record<string, object>;
+      updated: Record<string, string>;
+    }>("/api/content");
 
     const content = cloneDefaults();
     this.stamps.clear();
 
     for (const section of SECTIONS) {
-      const row = data?.find((entry) => entry.key === section);
-      this.stamps.set(section, row?.updated_at ?? null);
-
+      this.stamps.set(section, updated[section] ?? null);
       /* Merged over the defaults, per section, for the same reason the browser
          one does it: a row written before a field existed must not come back
-         missing it. Shallow is enough — the shapes below a section are replaced
-         wholesale by the editors. */
-      if (row?.data) {
-        Object.assign(content[section], row.data as object);
-      }
+         missing it. Shallow is enough — the shapes below a section are
+         replaced wholesale by the editors. */
+      if (rows[section]) Object.assign(content[section], rows[section]);
     }
 
     this.loaded = structuredClone(content);
@@ -125,55 +140,43 @@ class SupabaseRepository implements ContentRepository {
   }
 
   async save(content: SiteContent): Promise<void> {
-    const client = this.client();
-
     const changed = SECTIONS.filter(
       (section) =>
         !this.loaded ||
         JSON.stringify(content[section]) !== JSON.stringify(this.loaded[section]),
     );
-
     if (changed.length === 0) return;
 
-    /* Checked before any write, so a conflict on the second section does not
-       leave the first one already saved. */
-    const { data: current, error: readError } = await client
-      .from("content")
-      .select("key, updated_at")
-      .in("key", changed);
-
-    if (readError) throw new Error(describe(readError.message));
-
     for (const section of changed) {
-      const theirs = current?.find((row) => row.key === section)?.updated_at ?? null;
-      if (theirs !== this.stamps.get(section)) {
-        throw new ConflictError(
-          `Somebody else saved ${sectionName(section)} while you were editing. ` +
-            "Reload to see their version — saving now would overwrite it.",
+      try {
+        const { updated_at } = await api<{ updated_at: string }>(
+          `/api/content/${section}`,
+          {
+            method: "PUT",
+            /* The stamp we loaded with. The API compares it to the row's own
+               and refuses with 409 if it has moved — which is the check that
+               stops two editors overwriting each other, done where both of
+               them can be seen rather than here where only one can. */
+            body: { data: content[section], expected: this.stamps.get(section) },
+          },
         );
+        this.stamps.set(section, updated_at);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          throw new ConflictError(
+            `Somebody else saved ${sectionName(section)} while you were editing. ` +
+              "Reload to see their version — saving now would overwrite it.",
+          );
+        }
+        if (error instanceof ApiError && error.status === 403) {
+          throw new Error(
+            "Nothing was saved. Your account may no longer have permission to edit.",
+          );
+        }
+        throw error;
       }
     }
 
-    const { data: written, error } = await client
-      .from("content")
-      .upsert(
-        changed.map((section) => ({ key: section, data: content[section] })),
-        { onConflict: "key" },
-      )
-      .select("key, updated_at");
-
-    if (error) throw new Error(describe(error.message));
-
-    /* An upsert refused by row level security returns no error and no rows —
-       the policy filters them out rather than failing. Without this check a
-       save by somebody with no profile would look like it worked. */
-    if (!written || written.length < changed.length) {
-      throw new Error(
-        "Nothing was saved. Your account may no longer have permission to edit.",
-      );
-    }
-
-    for (const row of written) this.stamps.set(row.key as Section, row.updated_at);
     this.loaded = structuredClone(content);
   }
 
@@ -181,29 +184,12 @@ class SupabaseRepository implements ContentRepository {
     /* Writes the shipped content back rather than deleting the rows: the site
        reads these at build time, and a missing row would fall back to the same
        defaults anyway while leaving the table looking half-populated. The
-       previous version is kept by the trigger either way. */
+       previous version is kept either way — the API writes it to
+       content_versions in the same transaction as the save. */
     await this.save(cloneDefaults());
   }
-
-  private client() {
-    if (!supabase) throw new Error("The database is not configured.");
-    return supabase;
-  }
 }
 
-/** Postgres speaks in codes; the editor should not have to. */
-function describe(message: string) {
-  if (/row-level security|insufficient_privilege|42501/i.test(message)) {
-    return "You do not have permission to save. Ask a super admin to check your access.";
-  }
-  if (/jwt|token|expired/i.test(message)) {
-    return "Your session has expired. Sign in again and your changes will still be here.";
-  }
-  if (/fetch|network/i.test(message)) {
-    return "Could not reach the database. Check your connection and try again.";
-  }
-  return message;
-}
 
 function sectionName(section: Section) {
   return section === "faq" ? "the FAQs" : `the ${section} page`;
@@ -217,6 +203,12 @@ function sectionName(section: Section) {
  * error from the database, which is the truth, rather than silently writing to
  * a local draft nobody will ever publish.
  */
-export const repository: ContentRepository = isSupabaseConfigured
-  ? new SupabaseRepository()
-  : new BrowserRepository();
+/**
+ * The API in the browser, the local draft in a build.
+ *
+ * Decided once, at module load. `window` is the test: the panel runs in a
+ * browser and can reach the API with the person's cookie; a build has neither,
+ * and the content it needs comes from content/*.json rather than from here.
+ */
+export const repository: ContentRepository =
+  typeof window === "undefined" ? new BrowserRepository() : new ApiRepository();

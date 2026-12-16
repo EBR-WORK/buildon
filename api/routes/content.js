@@ -21,7 +21,7 @@
  */
 
 import { HttpError, json, must } from "../lib/http.js";
-import { all, one, rowsWithJson, transaction } from "../lib/db.js";
+import { all, asJson, one, rowsWithJson, transaction } from "../lib/db.js";
 import { canEditContent } from "../lib/permissions.js";
 
 /** The sections the admin edits, and the only keys a write may name. */
@@ -97,7 +97,7 @@ export default {
       if (current) {
         await connection.query(
           "insert into content_versions (`key`, data, created_at, created_by) values (?, ?, utc_timestamp(6), ?)",
-          [key, current.data, by],
+          [key, asJson(current.data), by],
         );
       }
 
