@@ -42,9 +42,29 @@ on:
       ref:
         description: "Branch to build"
         required: false
+        type: string
         default: ""
       dry_run:
         description: "List what would change, send nothing"
+        required: false
+        type: boolean
+        default: false
+  # Called by another workflow in this repository -- the translation job, which
+  # decides there is a backlog and wants a build.
+  #
+  # `workflow_call` rather than dispatching this one over the API, because a
+  # workflow dispatched with GITHUB_TOKEN does not run. GitHub refuses it on
+  # purpose, to stop a workflow triggering itself for ever, and the refusal is
+  # silent: the API answers 204 and no run appears. The alternative is a
+  # personal access token kept as a secret, to call a workflow sitting in the
+  # same repository.
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
+        default: ""
+      dry_run:
         required: false
         type: boolean
         default: false
@@ -64,7 +84,10 @@ jobs:
         id: which
         env:
           FROM_DISPATCH: ${{ github.event.client_payload.ref }}
-          FROM_INPUT: ${{ github.event.inputs.ref }}
+          # `inputs`, not `github.event.inputs`: it carries both the hand-run
+          # and the called case, and declared types arrive as themselves
+          # rather than as strings.
+          FROM_INPUT: ${{ inputs.ref }}
           FALLBACK: ${{ vars.DEPLOY_BRANCH }}
         run: |
           ref="${FROM_DISPATCH:-${FROM_INPUT:-${FALLBACK:-stagging}}}"
@@ -98,6 +121,14 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           NEXT_PUBLIC_SUPABASE_BUCKET: ${{ secrets.NEXT_PUBLIC_SUPABASE_BUCKET }}
+          # The build ends with i18n-pages, which translates whatever is new
+          # and then writes down how much is left. Without a key it applies the
+          # cache, warns, and carries on -- which reads as a successful deploy
+          # while the backlog never shrinks and the daily job rebuilds for ever
+          # to discover the same number.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          AZURE_TRANSLATOR_REGION: ${{ secrets.AZURE_TRANSLATOR_REGION }}
         run: npm run build
 
       - name: Did it build anything
@@ -114,7 +145,11 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DRY: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+          # Declared `type: boolean`, so this is a real boolean. Read off
+          # `github.event.inputs` it would be the STRING "false" on an ordinary
+          # run -- which is truthy in a GitHub expression, and would have made
+          # every deploy a dry run that reported success.
+          DRY: ${{ inputs.dry_run && '1' || '' }}
         run: |
           set -euo pipefail
           for name in SSH_HOST SSH_PORT SSH_USER SSH_KEY DEPLOY_PATH; do

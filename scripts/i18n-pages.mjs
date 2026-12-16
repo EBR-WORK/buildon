@@ -22,7 +22,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { cacheStore } from "./lib/cache-db.mjs";
 import {
   alternates,
   apply,
@@ -122,11 +122,8 @@ if (existsSync(".env.local")) {
   }
 }
 for (const key of Object.keys(process.env)) {
-  if (/^(NEXT_PUBLIC_SUPABASE|SUPABASE_|GEMINI_|AZURE_)/.test(key)) env[key] = process.env[key];
+  if (/^(NEXT_PUBLIC_SUPABASE|SUPABASE_|GEMINI_|AZURE_|DB_)/.test(key)) env[key] = process.env[key];
 }
-
-const url = env.NEXT_PUBLIC_SUPABASE_URL;
-const writeKey = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
 
 /* A deploy is not a local build.
 
@@ -201,10 +198,13 @@ function warn(message, fix = "") {
 }
 
 if (!existsSync(OUT)) stop("There is no out/ — run npm run build first.");
-if (!url || !writeKey) {
+/* The store decides which database; this only has to know there is one. */
+const store = cacheStore(env, LOCALES);
+if (!store) {
   stop(
-    "Supabase is not configured, so there is no cache to read.",
-    "Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY in the site's environment variables.",
+    "No database is configured, so there is no cache to read.",
+    "Set DB_HOST, DB_NAME, DB_USER and DB_PASS -- or, while the site is still on " +
+      "Supabase, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY.",
   );
 }
 
@@ -296,9 +296,11 @@ console.log(`   ${all.length.toLocaleString()} unique strings, ${characters.toLo
 
 /* ------------------------------------------------------------- the cache */
 
-const supabase = createClient(url, writeKey, {
-  auth: { persistSession: false, autoRefreshToken: false },
-});
+/* Said out loud. Two databases hold a cache during the migration and they do
+   not hold the same rows -- a run against the wrong one translates everything
+   again and writes it where nothing reads it. */
+console.log(`   cache: ${store.what}
+`);
 
 const hashes = new Map(all.map((text) => [text, hashOf(text)]));
 
@@ -322,51 +324,31 @@ const pinKey = (locale, source) => `${locale}\u0000${source}`;
 async function readCache() {
   const byLocale = new Map(LOCALES.map((locale) => [locale, new Map()]));
 
-  /* In pages: PostgREST caps a response, and asking for six thousand rows in
-     one go silently returns the first thousand.
+  /* The paging that used to be here moved into the store: PostgREST caps a
+     response and MySQL does not, so how to read every row is the store's
+     business rather than this function's. The reason it matters has not
+     changed -- a row that silently goes missing is a string that stays
+     English on the page while sitting translated in the database, and which
+     strings go missing changes between runs. */
+  let rows;
+  try {
+    rows = await store.read();
+  } catch (error) {
+    stop(error.message);
+  }
 
-     The order() is not decoration — without it this reads the cache WRONG.
-     Postgres makes no promise about row order absent an ORDER BY, so each
-     range() is free to return a different slice of the same set: pages overlap,
-     other rows never appear, and the result is an incomplete lookup with no
-     error anywhere. Measured on this project: 2,158 Hindi rows read as 2,000.
-
-     The damage is invisible in the worst way. Every missing row is a string
-     that stays English on the page while sitting translated in the database,
-     and WHICH strings go missing changes between runs — so a page can look
-     fine, then lose a paragraph on the next build for no reason a person could
-     see. source_hash is the primary key, so ordering by it is stable and
-     unique, which is what makes the paging total. */
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase
-      .from("translations")
-      .select("source, translated, locale, provider, updated_at")
-      .in("locale", LOCALES)
-      .order("source_hash", { ascending: true })
-      .range(from, from + 999);
-
-    if (error) {
-      stop(
-        /schema cache|does not exist/i.test(error.message)
-          ? "The translations table is missing. Run supabase/migrations/0008_translations.sql."
-          : `Could not read the cache — ${error.message}`,
-      );
+  for (const row of rows) {
+    byLocale.get(row.locale)?.set(row.source, row.translated);
+    if (row.provider !== "gemini" && row.provider !== "azure") {
+      pinned.add(pinKey(row.locale, row.source));
     }
-    if (!data?.length) break;
-    for (const row of data) {
-      byLocale.get(row.locale)?.set(row.source, row.translated);
-      if (row.provider !== "gemini" && row.provider !== "azure") {
-        pinned.add(pinKey(row.locale, row.source));
-      }
-      if (since !== null && Date.parse(row.updated_at) >= since) {
-        /* Already carries the current wording. Nothing to redo. */
-        fresh.add(pinKey(row.locale, row.source));
-      }
-      if (staleOnly && latinLeftIn(row.translated).length) {
-        stale.add(pinKey(row.locale, row.source));
-      }
+    if (since !== null && Date.parse(row.updated_at) >= since) {
+      /* Already carries the current wording. Nothing to redo. */
+      fresh.add(pinKey(row.locale, row.source));
     }
-    if (data.length < 1000) break;
+    if (staleOnly && latinLeftIn(row.translated).length) {
+      stale.add(pinKey(row.locale, row.source));
+    }
   }
 
   return byLocale;
@@ -506,19 +488,13 @@ if (!applyOnly && todo.length > 0) {
         console.warn(`   ${out.missing} string(s) skipped by the model — they stay queued`);
       }
 
-      const { error } = await supabase
-        .from("translations")
-        /* ignoreDuplicates, so a string an editor corrected between the read
-           above and this write is not replaced by the machine. */
-        .upsert(rows, {
-          onConflict: "source_hash,locale",
-          /* Normally a row that exists is the answer and must not be touched.
-             On --again and --stale the whole point is that it is no longer
-             the answer. */
-          ignoreDuplicates: !overwrite,
-        });
-
-      if (error) {
+      /* `overwrite` is false normally, so a string an editor corrected between
+         the read above and this write is not replaced by the machine. On
+         --again and --stale the whole point is that the row is no longer the
+         answer, and then it is true. */
+      try {
+        await store.write(rows, overwrite);
+      } catch (error) {
         failed += batch.length;
         console.warn("   x could not cache " + LOCALE_NAMES[locale] + ": " + error.message);
         continue;
@@ -595,15 +571,17 @@ if (!applyOnly && todo.length > 0) {
     0,
   );
 
-  const { error } = await supabase
-    .from("settings")
-    .upsert({ key: "translation_backlog", value: String(pending) }, { onConflict: "key" });
-
-  if (error) {
+  let recorded = true;
+  try {
+    await store.backlog(pending);
+  } catch (error) {
     /* Not fatal: the pages are translated either way, and a stale number only
        means the scheduled job starts one build it did not need. */
     console.warn(`   (could not record the backlog: ${error.message})`);
-  } else if (pending > 0) {
+    recorded = false;
+  }
+
+  if (recorded && pending > 0) {
     console.log(`   ${pending.toLocaleString()} strings still to translate — the daily job will pick them up.\n`);
   }
 }
@@ -800,3 +778,8 @@ console.log(
 );
 
 console.log("");
+
+/* An open MySQL connection holds the event loop, so without this the script
+   finishes its work and then sits there until the server times it out. The
+   Supabase store has nothing to close and says so. */
+await store.close();

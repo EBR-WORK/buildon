@@ -291,9 +291,36 @@ Before it can be:
       does, `build_hook` is set through `PUT /api/settings/build_hook` or
       phpMyAdmin.
 
-### 9. Translations cron
-- [ ] The GitHub Action becomes a server cron
-- [ ] Keep the three-model Gemini chain as it is
+### 9. Translations cron — DONE (2026-12-16)
+
+- [x] The cache is MySQL's when `DB_*` is set (`scripts/lib/cache-db.mjs`),
+      Supabase's otherwise — the same rule as `db-pull`, and said out loud at
+      the top of every run, because the two databases hold different rows and
+      a run against the wrong one translates everything again and writes it
+      where nothing reads it.
+- [x] The daily job reads the backlog through our own API instead of
+      Supabase's REST. One HTTPS request for one number, and no database
+      password in a workflow that needs nothing else from the database — the
+      step runs before `npm ci`, so `mysql2` is not installed yet anyway.
+- [x] It calls `deploy.yml` instead of posting to the Netlify hook, so there is
+      one way to build and deploy rather than two to keep in step.
+- [x] The Gemini chain is untouched: `gemini-2.5-flash`, `gemini-3.5-flash`,
+      `gemini-3.1-flash-lite`, in that order.
+
+**It stayed a GitHub Action**, which is not what this point said. The
+translating happens inside the build and the build is on GitHub now, so a
+server cron would have had exactly one job — asking GitHub to do what the
+Action already asks it to do — with one more machine in the way of a daily job
+nobody watches. If the build ever moves to the server, this moves with it.
+
+Two things the Action was missing and would have failed quietly on:
+
+- `GEMINI_API_KEY`. Without it `i18n-pages` applies the cache, warns, and
+  carries on, which reads as a successful deploy while the backlog never
+  shrinks and the job rebuilds every morning to find the same number.
+- `workflow_call` rather than dispatching `deploy.yml` over the API. A workflow
+  dispatched with `GITHUB_TOKEN` does not run — GitHub refuses it to stop a
+  workflow triggering itself, and refuses it silently: 204, and no run.
 
 ### 10. Settings
 - [ ] Add `DB_*`, `UPLOADS_DIR`, `SIGNING_SECRET`, `API_SERVICE_TOKEN`,

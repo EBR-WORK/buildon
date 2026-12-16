@@ -199,6 +199,8 @@ Settings → Secrets and variables → Actions:
 | `SSH_KEY` | A private key, whole file including the BEGIN and END lines. Add the public half under hPanel → Advanced → SSH Access. A key, not the password: a password cannot be given to a script without being typed into one. |
 | `DEPLOY_PATH` | Absolute path to `public_html`, no trailing slash. |
 | `NEXT_PUBLIC_API_URL` | Where the browser finds the API. Inlined into the bundle at build time, so it has to be right *before* the build, not after. |
+| `GEMINI_API_KEY` | The build translates whatever is new at the end. Without it the pages still go out — applied from the cache — but nothing new is translated and the daily job rebuilds every morning to find the same backlog. |
+| `API_URL`, `API_SERVICE_TOKEN` | For the daily translation job, which asks the API how much is left before deciding whether a build is worth it. `API_URL` is the site's origin, no trailing slash; the token is the one in the API's `.env`. |
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_SUPABASE_BUCKET` | Still needed. The panel talks to Supabase for the parts that have not moved, and a build without these produces a panel that cannot reach them. These go when those do, and not before. |
 
 Optional, as a GitHub **variable** rather than a secret: `DEPLOY_BRANCH`, the
@@ -228,3 +230,26 @@ BUILD_HOOK_TOKEN  a personal access token with repo scope   (in the API's .env)
 
 `netlify_build_hook` is a different row and stays as it is — it belongs to the
 live site. Nothing here touches it.
+
+---
+
+## 7. The daily translation job
+
+`.github/workflows/translate-backlog.yml`, once a day at 08:30 UTC. It asks the
+API how many strings are still untranslated and calls the deploy workflow if
+the answer is not zero. The build does the translating; this only decides
+whether one is worth starting.
+
+08:30 because Google resets requests-per-day at midnight **Pacific**, not UTC
+— measured, not assumed, after the job spent months firing six hours early and
+finding the same exhausted quota.
+
+The count comes from the last build, which is the only thing that can measure
+it: it has the built site in front of it. On any doubt — no API, a bad token, a
+number that is not a number — it answers 1 and builds, because a build nobody
+needed costs minutes and a wrong zero leaves the site half-translated with
+nothing scheduled to finish it.
+
+Nothing about the Gemini chain changed. Three models, in order, because the
+free tier's 20 requests a day is per project **per model**: another model
+multiplies the allowance and another key does not.

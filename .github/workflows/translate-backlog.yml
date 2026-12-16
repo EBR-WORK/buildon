@@ -1,13 +1,15 @@
 # Finish the translation backlog without anyone remembering to.
 #
-# The Gemini free tier allows 20 requests a day. A site this size needs more
-# than that the first time, and a day of heavy editing can need more again — so
-# a run can end with strings still untranslated. Those strings are not lost:
-# the cache is keyed by the English sentence, so the next build carries on
-# exactly where the last one stopped.
+# The Gemini free tier allows 20 requests a day PER MODEL, which is why there
+# are three in the chain rather than one -- the quota is per project per model,
+# so another model multiplies it and another key does not. A site this size
+# needs more than that the first time, and a day of heavy editing can need more
+# again, so a run can end with strings still untranslated. Those strings are
+# not lost: the cache is keyed by the English sentence, so the next build
+# carries on exactly where the last one stopped.
 #
-# "The next build" was the problem. Builds happen when an admin presses
-# Publish, so a backlog would sit there until somebody happened to publish
+# "The next build" was the problem. A build happens when somebody saves
+# content, so a backlog would sit there until somebody happened to edit
 # something — and the person who would notice (a Marathi-speaking visitor
 # reading an English paragraph) is not the person who can fix it.
 #
@@ -18,10 +20,23 @@
 #
 # WHY IT CHECKS FIRST
 #
-# Netlify's free tier includes 300 build minutes a month and a build here takes
-# a few. Rebuilding every morning to discover there is nothing to do would
-# spend a third of that allowance producing identical output. The check costs
-# one HTTPS request.
+# A build here takes a few minutes and the month's Actions allowance is finite.
+# Rebuilding every morning to discover there is nothing to do would spend a
+# large part of it producing identical output. The check costs one HTTPS
+# request.
+#
+# WHAT CHANGED WITH THE MOVE OFF NETLIFY
+#
+# This used to post to a Netlify build hook, and Netlify built and served the
+# result. There is no such hook now: the build is .github/workflows/deploy.yml,
+# which builds and rsyncs to Hostinger. So this calls that, and the count it
+# reads comes from our own API rather than Supabase's REST.
+#
+# It stayed a GitHub Action rather than becoming a cron on the server, which is
+# what the migration plan said. The translating happens inside the build, and
+# the build is here -- so a server cron would have had one job, which is to ask
+# GitHub to do what this already asks it to do, with one more machine in the
+# way of a daily job nobody watches.
 
 name: Translate backlog
 
@@ -46,8 +61,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  check-and-build:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      pending: ${{ steps.backlog.outputs.pending }}
     steps:
       - uses: actions/checkout@v4
 
@@ -58,23 +75,23 @@ jobs:
       - name: Is anything still untranslated?
         id: backlog
         env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          # Our own API, which reads the count the last build recorded. No
+          # database credentials: this step runs before `npm ci`, and it needs
+          # exactly one number.
+          API_URL: ${{ secrets.API_URL }}
+          API_SERVICE_TOKEN: ${{ secrets.API_SERVICE_TOKEN }}
         run: node .github/scripts/translation-backlog.mjs >> "$GITHUB_OUTPUT"
-
-      - name: Start a Netlify build
-        if: steps.backlog.outputs.pending != '0'
-        env:
-          HOOK: ${{ secrets.NETLIFY_BUILD_HOOK_URL }}
-        run: |
-          if [ -z "$HOOK" ]; then
-            echo "NETLIFY_BUILD_HOOK_URL is not set — add it in Settings → Secrets."
-            exit 1
-          fi
-          echo "${{ steps.backlog.outputs.pending }} strings pending; starting a build."
-          curl -fsS -X POST -d '{}' "$HOOK" > /dev/null
-          echo "Build requested."
 
       - name: Nothing to do
         if: steps.backlog.outputs.pending == '0'
         run: echo "Everything is translated. No build needed."
+
+  build:
+    needs: check
+    if: needs.check.outputs.pending != '0'
+    # The same workflow a content save triggers, so there is one way to build
+    # and deploy this site rather than two that have to be kept in step.
+    uses: ./.github/workflows/deploy.yml
+    # The deploy needs the database and SSH secrets; listing them again here
+    # would be a second place to forget one.
+    secrets: inherit

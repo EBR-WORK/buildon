@@ -10,40 +10,49 @@
  * in front of it. This just reads the note.
  *
  * On any doubt it answers 1, not 0. A build that was not needed costs a few
- * minutes of Netlify's monthly allowance; a wrong 0 leaves the site
+ * minutes of the month's Actions allowance; a wrong 0 leaves the site
  * half-translated with nothing scheduled to finish it and nobody looking.
  */
 
 const say = (message) => process.stderr.write(message + "\n");
 
 async function pendingCount() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  /* Through our own API, as this used to go through Supabase's REST -- an
+     HTTPS request for one number, rather than a database connection.
+     
+     Deliberately not MySQL directly. This step runs before `npm ci`, so
+     mysql2 is not installed yet; installing the whole tree to read one row
+     would cost more than the build it is trying to avoid. It would also mean
+     putting the database password in a workflow that needs nothing else from
+     the database. */
+  const api = (process.env.API_URL ?? "").replace(/\/$/, "");
+  const token = process.env.API_SERVICE_TOKEN;
 
-  if (!url || !key) {
-    say("Supabase is not configured for this workflow — add NEXT_PUBLIC_SUPABASE_URL");
-    say("and SUPABASE_SECRET_KEY under Settings → Secrets and variables → Actions.");
+  if (!api || !token) {
+    say("The API is not configured for this workflow -- add API_URL and");
+    say("API_SERVICE_TOKEN under Settings -> Secrets and variables -> Actions.");
     return 1;
   }
 
   let response;
   try {
-    response = await fetch(
-      `${url}/rest/v1/settings?key=eq.translation_backlog&select=value`,
-      { headers: { apikey: key, Authorization: `Bearer ${key}` } },
-    );
+    response = await fetch(`${api}/api/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20_000),
+    });
   } catch (error) {
-    say(`Could not reach Supabase: ${error.message}`);
+    say(`Could not reach the API: ${error.message}`);
     return 1;
   }
 
   if (!response.ok) {
-    say(`Supabase answered ${response.status}`);
+    say(`The API answered ${response.status}`);
     return 1;
   }
 
-  const rows = await response.json().catch(() => null);
-  const raw = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+  const body = await response.json().catch(() => null);
+  const row = body?.settings?.find((entry) => entry.key === "translation_backlog");
+  const raw = row ? row.value : null;
 
   if (raw === null || raw === undefined) {
     /* No note yet: nothing has built since this was added, so there is no way
