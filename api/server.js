@@ -13,6 +13,8 @@ import { createServer } from "node:http";
 import { clearCookieHeader, cookieHeader, issue, verifyPassword } from "./lib/auth.js";
 import { close, one, settings } from "./lib/db.js";
 import { actorFor, body, handle, HttpError, json, mustBeStaff, router } from "./lib/http.js";
+import content from "./routes/content.js";
+import leads from "./routes/leads.js";
 
 const env = settings(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const PORT = Number(env.PORT ?? 3000);
@@ -43,8 +45,8 @@ const routes = {
    * return faster than a known one. The addresses here are the company's own
    * staff; which of them exist is not something this should disclose.
    */
-  "POST /api/auth/login": async (request, response) => {
-    const { email, password } = await body(request);
+  "POST /api/auth/login": async (request, response, { input }) => {
+    const { email, password } = input;
     if (typeof email !== "string" || typeof password !== "string") {
       throw new HttpError(400, "Email and password are required.");
     }
@@ -83,12 +85,30 @@ const routes = {
   },
 
   /** Who the caller is, for the panel to decide what to show. */
-  "GET /api/auth/me": async (request, response) => {
-    const actor = await actorFor(request, env);
-    mustBeStaff(actor);
+  "GET /api/auth/me": async (request, response, { actor }) => {
     json(response, 200, { user: actor ?? null });
   },
+  ...content,
+  ...leads,
 };
+
+/**
+ * Which routes anybody may call.
+ *
+ * An allow-list, not a deny-list. A route added later is private until
+ * somebody says otherwise, which is the right way round: forgetting to add a
+ * route here makes it unreachable, and forgetting to add it to a deny-list
+ * would make it public.
+ */
+const PUBLIC = new Set([
+  "GET /api/health",
+  "POST /api/auth/login",
+  "POST /api/auth/logout",
+  /* The content IS the public website. The build reads it to make the pages
+     and a visitor reads the pages it made. */
+  "GET /api/content",
+  "GET /api/content/:key",
+]);
 
 const match = router(routes);
 
@@ -100,9 +120,20 @@ const server = createServer((request, response) => {
   handle(response, async () => {
     const route = match(request.method, url.pathname);
     if (!route) throw new HttpError(404, "No such endpoint.");
+
+    const actor = await actorFor(request, env);
+    if (!PUBLIC.has(route.key)) mustBeStaff(actor);
+
     request.params = route.params;
     request.query = url.searchParams;
-    await route.handler(request, response);
+
+    /* The body is read for the methods that carry one, once, so a handler
+       cannot forget and so it cannot be read twice. */
+    const input = ["POST", "PUT", "PATCH"].includes(request.method)
+      ? await body(request)
+      : {};
+
+    await route.handler(request, response, { env, actor, input });
   });
 });
 

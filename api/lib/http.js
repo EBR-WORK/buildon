@@ -152,7 +152,7 @@ export async function handle(response, work) {
 export function router(routes) {
   const compiled = Object.entries(routes).map(([key, handler]) => {
     const [method, path] = key.split(" ");
-    return { method, parts: path.split("/").filter(Boolean), handler };
+    return { key, method, parts: path.split("/").filter(Boolean), handler };
   });
 
   return function match(method, path) {
@@ -170,7 +170,7 @@ export function router(routes) {
           break;
         }
       }
-      if (ok) return { handler: route.handler, params };
+      if (ok) return { key: route.key, handler: route.handler, params };
     }
     return null;
   };

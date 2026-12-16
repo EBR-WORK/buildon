@@ -111,10 +111,41 @@ Two things MySQL would have refused, found and fixed while generating:
 identifier is backticked now — and five TEXT columns carrying a default, which
 MySQL does not allow at all. The generator exits rather than emit one.
 
-### 2. The API — NEXT
+### 2. The API — IN PROGRESS
 - [x] Node or PHP — **Node**, on Hostinger Business
 - [x] hPanel setup written down — `docs/HOSTINGER-SETUP.md`: database,
       Node app, uploads folder outside `public_html`, and the full `.env`
+- [x] The server, the pool, the router, sessions — `api/server.js`, `api/lib/`
+- [x] **Content** — read all / read one / save with history / list versions
+- [x] **Leads** — list, one, changes-since (the tracker's polling), patch
+      with both guards, events, places, staff
+- [ ] Applications, access requests, notifications, presales tasks, settings
+- [ ] Enquiry submit (the public form) and the uploads endpoints
+
+Tested against the real Hostinger database with two throwaway accounts, one
+`sales` and one `presales`, then removed. Every lead now matches the export
+exactly and 16 of 16 tables still count the same.
+
+  sales sees                                      2 leads, scope=mine
+  presales sees                                  43 leads, scope=all
+  sales edits someone else's lead                403 belongs to somebody else
+  sales hands their own lead over                403 only marketing can
+  presales assigns                               403 only marketing can
+  invalid status                                 400 names the valid ones
+  sales edits their OWN lead                     200
+  events on a lead that is not theirs            404
+
+Four things the tests found that reading the code would not have:
+
+- `lead_events` has `actor_id`, not `actor` — in two places.
+- `lead_events.kind` has its own CHECK, and "update" is not in it. The trigger
+  wrote one event per FIELD, named for the field. Every lead edit would have
+  failed on this.
+- A CHECK failing arrives as `ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE` about
+  `CONSTRAINT_2`, which became a 500 saying nothing. Status and priority are
+  checked in the handler now, so a wrong one is a 400 that names the valid
+  values.
+- `profiles` has no `name` column.
 - [ ] Endpoints for each of the 21 `from(...)` call sites
 - [ ] Role checks and the ten guards above
 - [ ] `API_SERVICE_TOKEN` for server-to-server calls, signed sessions for people
