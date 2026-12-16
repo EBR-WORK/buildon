@@ -208,13 +208,24 @@ reasonably assume it was done.
 
 ## Smaller, and latent
 
-### 19. Multi-section content saves are no longer all-or-nothing — *verified*
+### 19. ~~Multi-section content saves are no longer all-or-nothing~~ — FIXED
 The old code checked every section's stamp **before** writing any of them, with
 the reason in a comment: "a conflict on the second section does not leave the
 first one already saved." The new code saves section by section, so it does.
 
 Also: the stamp is only compared when there was one, so a section created by
 somebody else between load and save is overwritten without a conflict.
+
+**Fixed.** `PUT /api/content` takes every changed section at once, locks all
+their rows, checks all the stamps, and only then writes — so a refusal leaves
+nothing written. The missing-stamp case is handled too: a section with no row
+at load that has one now is somebody else's work, and overwriting it is what a
+conflict check is for.
+
+Checked both ways against the real database. Saving faq and career together
+with career's stamp deliberately stale answers 409 and **neither** section
+changes — before the fix faq would already have been committed. Saving both
+with valid stamps writes both.
 
 ### 20. Five lists lost their ordering — *reported*
 Leads (unassigned first), access requests (pending first), applications

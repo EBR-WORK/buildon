@@ -147,38 +147,44 @@ class ApiRepository implements ContentRepository {
     );
     if (changed.length === 0) return;
 
-    for (const section of changed) {
-      try {
-        const { updated_at } = await api<{ updated_at: string }>(
-          `/api/content/${section}`,
-          {
-            method: "PUT",
-            /* The stamp we loaded with. The API compares it to the row's own
-               and refuses with 409 if it has moved — which is the check that
-               stops two editors overwriting each other, done where both of
-               them can be seen rather than here where only one can. */
-            body: { data: content[section], expected: this.stamps.get(section) },
-          },
-        );
-        this.stamps.set(section, updated_at);
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 409) {
-          throw new ConflictError(
-            `Somebody else saved ${sectionName(section)} while you were editing. ` +
-              "Reload to see their version — saving now would overwrite it.",
-          );
-        }
-        if (error instanceof ApiError && error.status === 403) {
-          throw new Error(
-            "Nothing was saved. Your account may no longer have permission to edit.",
-          );
-        }
-        throw error;
+    /* One request for every changed section, so the API can check all of
+       their stamps before writing any of them. Saving them one at a time
+       meant a conflict on the second left the first already committed — an
+       error over a half-saved document, with no way to tell which half. */
+    try {
+      const { updated } = await api<{ updated: Record<string, string> }>("/api/content", {
+        method: "PUT",
+        body: {
+          sections: Object.fromEntries(changed.map((section) => [section, content[section]])),
+          expected: Object.fromEntries(
+            changed.map((section) => [section, this.stamps.get(section) ?? null]),
+          ),
+        },
+      });
+      for (const [section, stamp] of Object.entries(updated)) {
+        this.stamps.set(section as Section, stamp);
       }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        /* The API names the section it refused; the editor's sentence is the
+           one a person reads, so the name is folded into it. */
+        const named = SECTIONS.find((section) => error.message.includes(section));
+        throw new ConflictError(
+          `Somebody else saved ${named ? sectionName(named) : "this"} while you were editing. ` +
+            "Reload to see their version — saving now would overwrite it.",
+        );
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        throw new Error(
+          "Nothing was saved. Your account may no longer have permission to edit.",
+        );
+      }
+      throw error;
     }
 
     this.loaded = structuredClone(content);
   }
+
 
   async reset(): Promise<void> {
     /* Writes the shipped content back rather than deleting the rows: the site

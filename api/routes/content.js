@@ -118,6 +118,96 @@ export default {
     json(response, 200, { key, updated_at: saved.updated_at });
   },
 
+  /**
+   * Save several sections, or none of them.
+   *
+   * The editor saves whatever it changed, which is often more than one
+   * section. Doing that as one PUT per section means a conflict on the second
+   * leaves the first already committed — the editor shows an error over a
+   * half-saved document, and nobody can tell which half.
+   *
+   * So every stamp is checked BEFORE any row is written, inside one
+   * transaction, which is the invariant the pre-migration code had and said
+   * so: "Checked before any write, so a conflict on the second section does
+   * not leave the first one already saved."
+   *
+   * Body: { sections: { home: {...}, faq: {...} }, expected: { home: "...", faq: null } }
+   */
+  "PUT /api/content": async (request, response, { env, actor, input }) => {
+    must(actor === null || canEditContent(actor), "You cannot edit content.");
+
+    const sections = input.sections ?? {};
+    const expected = input.expected ?? {};
+    const keys = Object.keys(sections);
+
+    if (keys.length === 0) throw new HttpError(400, "Nothing to save.");
+    for (const key of keys) {
+      if (!SECTIONS.includes(key)) throw new HttpError(400, `"${key}" is not a section.`);
+      if (typeof sections[key] !== "object" || sections[key] === null) {
+        throw new HttpError(400, `${key} needs a data object.`);
+      }
+    }
+
+    const by = actor?.id ?? null;
+
+    const saved = await transaction(async (connection) => {
+      /* Every row this save touches, locked, before anything is decided. */
+      const current = new Map();
+      for (const key of keys) {
+        const [[row]] = await connection.query(
+          "select `key`, data, updated_at, updated_by from content where `key` = ? for update",
+          [key],
+        );
+        if (row) current.set(key, row);
+      }
+
+      /* All the checks, then all the writes. */
+      for (const key of keys) {
+        const row = current.get(key);
+        const seen = expected[key] ?? null;
+
+        /* A row that did not exist when the editor loaded and does now is
+           somebody else's work, and overwriting it is the thing a conflict
+           check is for. Comparing only when `seen` is truthy let that
+           through. */
+        if (!row && seen === null) continue;
+        if (!row) throw new HttpError(409, `Somebody else removed ${key}.`);
+
+        const now = new Date(row.updated_at).getTime();
+        const then = seen === null ? null : new Date(seen).getTime();
+        if (then === null || (Number.isFinite(then) && then !== now)) {
+          throw new HttpError(409, `Somebody else saved ${key} first.`);
+        }
+      }
+
+      const stamps = {};
+      for (const key of keys) {
+        const row = current.get(key);
+        if (row) {
+          await connection.query(
+            "insert into content_versions (`key`, data, created_at, created_by) values (?, ?, utc_timestamp(6), ?)",
+            [key, asJson(row.data), row.updated_by ?? null],
+          );
+        }
+        await connection.query(
+          "insert into content (`key`, data, updated_at, updated_by) values (?, ?, utc_timestamp(6), ?) " +
+            "on duplicate key update data = values(data), updated_at = utc_timestamp(6), updated_by = values(updated_by)",
+          [key, JSON.stringify(sections[key]), by],
+        );
+        stamps[key] = null;
+      }
+      return stamps;
+    }, env);
+
+    /* The new stamps, read after the transaction so they are what the next
+       save will be compared against. */
+    for (const key of keys) {
+      const row = await one("select updated_at from content where `key` = ?", [key], env);
+      saved[key] = row.updated_at;
+    }
+    json(response, 200, { updated: saved });
+  },
+
   /** What this section used to say. Newest first. */
   "GET /api/content/:key/versions": async (request, response, { env, actor }) => {
     must(actor === null || canEditContent(actor), "You cannot read the history.");
