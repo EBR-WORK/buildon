@@ -1,0 +1,120 @@
+/**
+ * The API.
+ *
+ *   node server.js          listens on PORT, or 3000
+ *
+ * Runs as a Node app on Hostinger, answering under /api. The site itself stays
+ * a static export in public_html, which is the property that carried it
+ * through the Supabase outage: the pages are files, so a database being down
+ * takes the admin panel with it and not the website.
+ */
+
+import { createServer } from "node:http";
+import { clearCookieHeader, cookieHeader, issue, verifyPassword } from "./lib/auth.js";
+import { close, one, settings } from "./lib/db.js";
+import { actorFor, body, handle, HttpError, json, mustBeStaff, router } from "./lib/http.js";
+
+const env = settings(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+const PORT = Number(env.PORT ?? 3000);
+
+/* Hostinger terminates TLS in front of the app, so the app itself speaks HTTP
+   and the cookie must still be marked Secure. Only a local run is insecure. */
+const secure = env.NODE_ENV !== "development";
+
+if (!env.SIGNING_SECRET) {
+  console.error("\n  SIGNING_SECRET is not set. Sessions cannot be signed.\n");
+  process.exit(1);
+}
+
+/* ---------------------------------------------------------------- routes */
+
+const routes = {
+  "GET /api/health": async (request, response) => {
+    const row = await one("select 1 as ok", [], env);
+    json(response, 200, { ok: row?.ok === 1 });
+  },
+
+  /**
+   * Sign in.
+   *
+   * The same answer for an unknown address and a wrong password, and the same
+   * work done either way — verifyPassword compares against a throwaway hash
+   * when there is nothing to compare against, so an unknown email does not
+   * return faster than a known one. The addresses here are the company's own
+   * staff; which of them exist is not something this should disclose.
+   */
+  "POST /api/auth/login": async (request, response) => {
+    const { email, password } = await body(request);
+    if (typeof email !== "string" || typeof password !== "string") {
+      throw new HttpError(400, "Email and password are required.");
+    }
+
+    const account = await one(
+      "select id, email, encrypted_password from users where email = ?",
+      [email.trim().toLowerCase()],
+      env,
+    );
+
+    const ok = await verifyPassword(password, account?.encrypted_password);
+    if (!ok) throw new HttpError(401, "That email and password do not match.");
+
+    /* Signing in is for staff. An account with no profile row is somebody who
+       was removed from the panel but whose login was left behind, and it must
+       not become a way back in. */
+    const profile = await one(
+      "select id, email, role, place_id, created_at from profiles where id = ?",
+      [account.id],
+      env,
+    );
+    if (!profile) throw new HttpError(403, "That account has no access to the panel.");
+
+    await one("update users set last_sign_in_at = utc_timestamp(6) where id = ?", [account.id], env);
+
+    json(
+      response,
+      200,
+      { user: profile },
+      { "Set-Cookie": cookieHeader(issue(account.id, env.SIGNING_SECRET), { secure }) },
+    );
+  },
+
+  "POST /api/auth/logout": async (request, response) => {
+    json(response, 200, { ok: true }, { "Set-Cookie": clearCookieHeader({ secure }) });
+  },
+
+  /** Who the caller is, for the panel to decide what to show. */
+  "GET /api/auth/me": async (request, response) => {
+    const actor = await actorFor(request, env);
+    mustBeStaff(actor);
+    json(response, 200, { user: actor ?? null });
+  },
+};
+
+const match = router(routes);
+
+/* ---------------------------------------------------------------- server */
+
+const server = createServer((request, response) => {
+  const url = new URL(request.url, `http://${request.headers.host ?? "localhost"}`);
+
+  handle(response, async () => {
+    const route = match(request.method, url.pathname);
+    if (!route) throw new HttpError(404, "No such endpoint.");
+    request.params = route.params;
+    request.query = url.searchParams;
+    await route.handler(request, response);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`\n   buildon api on :${PORT}  (${env.DB_NAME ?? "no database"})\n`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    server.close(async () => {
+      await close();
+      process.exit(0);
+    });
+  });
+}
