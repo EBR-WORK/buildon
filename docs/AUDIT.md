@@ -82,7 +82,7 @@ archived), `?archived=true` returns just it, `?archived=false` returns the
 other 42, and Restore puts it back. The ordering is back too — unassigned
 first, then newest, which is what "what has nobody picked up" needs.
 
-### 5. A deleted application leaves its CV on the disk for ever — *verified*
+### 5. ~~A deleted application leaves its CV on the disk for ever~~ — FIXED
 `DELETE /api/applications/:id` removes the row only, though its own docstring
 says otherwise. The pre-migration code deleted the file and said why:
 "Leaving it would keep someone's personal data in the bucket with nothing left
@@ -90,11 +90,24 @@ pointing at it — unfindable, undeletable through the panel, and still there."
 
 That is now what happens, in `UPLOADS_DIR`, for every deleted application.
 
+**Fixed**, and #6 with it — the same endpoint. The file goes with the row, and
+deleting is a super admin's call again, as 0007's policy had it.
+
+The file is removed AFTER the row, and failing to remove it does not fail the
+request: a row with no file is a broken link somebody can see and report,
+while a file with no row is a résumé nobody knows is there. The path is
+resolved and checked against the root first, because `cv_path` comes out of a
+database and a database row is not a reason to trust a string.
+
+Checked end to end: an application submitted with a CV, HR refused with 403,
+the super admin's delete answered `{"ok":true,"fileRemoved":true}`, and the
+PDF is gone from the disk.
+
 ---
 
 ## Permission drift
 
-### 6. HR can delete applications; the policy said super admin — *reported*
+### 6. ~~HR can delete applications; the policy said super admin~~ — FIXED with #5
 `canManageJobs` is super_admin + hr. `0007` and `0015` both say delete is
 `is_super_admin()`. Widening, over personal data.
 

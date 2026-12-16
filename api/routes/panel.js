@@ -13,6 +13,8 @@
  * because the mistake reads perfectly well.
  */
 
+import { existsSync, rmSync } from "node:fs";
+import { join, normalize, resolve, sep } from "node:path";
 import { HttpError, json, must } from "../lib/http.js";
 import { all, one, run, transaction } from "../lib/db.js";
 import {
@@ -335,12 +337,58 @@ export default {
     json(response, 200, { usage });
   },
 
-  /** Remove an application, and the CV with it. HR's call. */
+  /**
+   * Remove an application, and the CV with it.
+   *
+   * Super admin only. 0007's policy is `is_super_admin()` and this read
+   * `canManageJobs`, which is super_admin AND hr — a widening, over somebody's
+   * personal data. HR marks an application handled; removing it for good is a
+   * different kind of act.
+   *
+   * The file goes with the row, which it did not: the row was deleted and the
+   * PDF left behind. The pre-migration code said why, and it is worth
+   * repeating — "Leaving it would keep someone's personal data in the bucket
+   * with nothing left pointing at it: unfindable, undeletable through the
+   * panel, and still there."
+   *
+   * The file is removed AFTER the row, and a failure to remove it does not
+   * fail the request. The order matters: a row with no file is a broken link
+   * somebody can see and report, while a file with no row is a résumé nobody
+   * knows is there.
+   */
   "DELETE /api/applications/:id": async (request, response, { env, actor }) => {
-    must(canManageJobs(actor), "Only HR can remove an application.");
-    const result = await run("delete from applications where id = ?", [request.params.id], env);
-    if (!result.affectedRows) throw new HttpError(404, "No such application.");
-    json(response, 200, { ok: true });
+    must(isSuperAdmin(actor), "Only a super admin can delete an application.");
+
+    const row = await one(
+      "select id, cv_path from applications where id = ?",
+      [request.params.id],
+      env,
+    );
+    if (!row) throw new HttpError(404, "No such application.");
+
+    await run("delete from applications where id = ?", [request.params.id], env);
+
+    let fileRemoved = false;
+    if (row.cv_path && env.UPLOADS_DIR) {
+      /* Resolved and checked against the root, because cv_path comes out of a
+         database and a database row is not a reason to trust a string. */
+      const full = resolve(join(env.UPLOADS_DIR, normalize(join("applications", row.cv_path))));
+      const base = resolve(env.UPLOADS_DIR);
+      if (full === base || full.startsWith(base + sep)) {
+        try {
+          if (existsSync(full)) {
+            rmSync(full);
+            fileRemoved = true;
+          }
+        } catch (error) {
+          /* Said out loud rather than swallowed: somebody has to know a
+             résumé is still on the disk. */
+          console.error(`could not remove ${full}: ${error.message}`);
+        }
+      }
+    }
+
+    json(response, 200, { ok: true, fileRemoved });
   },
 
   /* --------------------------------------------------------------- people */
