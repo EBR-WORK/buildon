@@ -21,6 +21,7 @@ import {
   canAssignLeads,
   canManageJobs,
   canSeeAllLeads,
+  isStaff,
   guardLastSuperAdmin,
   isSuperAdmin,
   leadScope,
@@ -46,7 +47,11 @@ export default {
       `select id, created_at, job, first_name, last_name, email, phone,
               qualification, experience, ctc, preference, cv_path, cv_name,
               handled, handled_at, handled_by, note
-         from applications order by created_at desc`,
+         from applications
+        /* Unhandled first, then newest: this list is opened to answer
+           something, and sorting by date alone buries what is waiting. */
+        order by handled, created_at desc
+        limit 500`,
       [],
       env,
     );
@@ -83,7 +88,9 @@ export default {
   "GET /api/access-requests": async (request, response, { env, actor }) => {
     must(isSuperAdmin(actor), "Only a super admin can see access requests.");
     const rows = await all(
-      "select id, created_at, email, name, requested_role, note, status, decided_at, decided_by from access_requests order by created_at desc",
+      /* Pending first, then newest — this list is opened to answer something. */
+      "select id, created_at, email, name, requested_role, note, status, decided_at, decided_by " +
+        "from access_requests order by status = 'pending' desc, created_at desc limit 200",
       [],
       env,
     );
@@ -122,7 +129,11 @@ export default {
          from lead_tasks t
          join enquiries e on e.id = t.enquiry_id
         where ${scope.sql.replace(/\b(assigned_to)\b/g, "e.$1")}
-        order by t.due_on is null, t.due_on, t.created_at desc`,
+        /* Open first, then by due date with no-date last. A finished task
+           interleaved with the open ones is noise on a screen whose whole
+           job is what still needs doing. */
+        order by t.done, t.due_on is null, t.due_on, t.created_at desc
+        limit 300`,
       scope.params,
       env,
     );
@@ -151,10 +162,28 @@ export default {
     json(response, 201, { task });
   },
 
+  /**
+   * Tick a task off.
+   *
+   * Row-level, not role-level. 0014 splits insert from update precisely so
+   * this works: creating a task is presales's, and finishing one is
+   * `can_see_all_leads() OR the lead is assigned to you` — "the person who
+   * did the thing is the person who says it is done." Checking a role alone
+   * locked sales out of their own follow-ups.
+   */
   "PATCH /api/tasks/:id": async (request, response, { env, actor, input }) => {
-    must(canSeeAllLeads(actor) || canAssignLeads(actor), "You cannot change a task.");
     if (!("done" in input)) throw new HttpError(400, "Nothing to change.");
-    const result = await run(
+
+    const scope = leadScope(actor);
+    const task = await one(
+      `select t.id from lead_tasks t join enquiries e on e.id = t.enquiry_id
+        where t.id = ? and ${scope.sql.replace(/(assigned_to)/g, "e.$1")}`,
+      [request.params.id, ...scope.params],
+      env,
+    );
+    if (!task) throw new HttpError(404, "No such task.");
+
+    await run(
       "update lead_tasks set done = ?, done_at = ?, done_by = ? where id = ?",
       [
         input.done ? 1 : 0,
@@ -164,7 +193,6 @@ export default {
       ],
       env,
     );
-    if (!result.affectedRows) throw new HttpError(404, "No such task.");
     json(response, 200, { ok: true });
   },
 
@@ -179,7 +207,8 @@ export default {
     );
     if (!lead) throw new HttpError(404, "No such lead.");
     const rows = await all(
-      "select id, enquiry_id, author_id, body, created_at from enquiry_notes where enquiry_id = ? order by created_at",
+      /* Newest first, as the panel reads them. */
+      "select id, enquiry_id, author_id, body, created_at from enquiry_notes where enquiry_id = ? order by created_at desc",
       [request.params.id],
       env,
     );
@@ -225,6 +254,7 @@ export default {
 
   "PUT /api/notifications/seen/:stream": async (request, response, { env, actor }) => {
     if (!actor) throw new HttpError(401, "Please sign in.");
+    if (request.params.stream.length > 32) throw new HttpError(400, "That is not a stream.");
     await run(
       "insert into notification_reads (user_id, stream, seen_at, updated_at) values (?, ?, utc_timestamp(6), utc_timestamp(6)) " +
         "on duplicate key update seen_at = utc_timestamp(6), updated_at = utc_timestamp(6)",
@@ -236,6 +266,7 @@ export default {
 
   "PUT /api/notifications/dismiss/:stream/:item": async (request, response, { env, actor }) => {
     if (!actor) throw new HttpError(401, "Please sign in.");
+    if (request.params.stream.length > 32) throw new HttpError(400, "That is not a stream.");
     await run(
       "insert into notification_dismissed (user_id, stream, item_id, dismissed_at) values (?, ?, ?, utc_timestamp(6)) " +
         "on duplicate key update dismissed_at = utc_timestamp(6)",
@@ -248,13 +279,18 @@ export default {
   /* ------------------------------------------------------------- settings */
 
   "GET /api/settings": async (request, response, { env, actor }) => {
-    must(isSuperAdmin(actor), "Only a super admin can read settings.");
+    /* Any staff member. 0015 repointed this deliberately: "reading `places`
+       and `settings` is for any staff member." Writing stays super admin. */
+    must(isStaff(actor) || actor === null, "Please sign in.");
     const rows = await all("select `key`, `value`, updated_at from settings order by `key`", [], env);
     json(response, 200, { settings: rows });
   },
 
   "PUT /api/settings/:key": async (request, response, { env, actor, input }) => {
     must(isSuperAdmin(actor), "Only a super admin can change settings.");
+    /* A column length is not an error message. Said here rather than left to
+       MariaDB, which answers a too-long key with a 500 and no clue. */
+    if (request.params.key.length > 64) throw new HttpError(400, "That setting name is too long.");
     await run(
       "insert into settings (`key`, `value`, updated_at, updated_by) values (?, ?, utc_timestamp(6), ?) " +
         "on duplicate key update `value` = values(`value`), updated_at = utc_timestamp(6), updated_by = values(updated_by)",

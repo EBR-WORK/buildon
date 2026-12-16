@@ -68,7 +68,12 @@ export async function placeUsage(): Promise<Record<number, { leads: number; staf
  * question missing — the enquiry is the thing that matters, and staff can set
  * the branch afterwards as they always have.
  */
-export async function listPublicBranches(): Promise<Place[]> {
-  const { branches } = await api<{ branches: Place[] }>("/api/public/branches");
+export async function listPublicBranches(): Promise<Pick<Place, "id" | "name">[]> {
+  /* id and name only — the endpoint sends nothing else, and typing it as a
+     whole Place made `active` undefined on every element while claiming it
+     was a boolean. */
+  const { branches } = await api<{ branches: Pick<Place, "id" | "name">[] }>(
+    "/api/public/branches",
+  );
   return branches;
 }

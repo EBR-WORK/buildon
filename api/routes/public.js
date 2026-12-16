@@ -69,6 +69,10 @@ export default {
 
     if (email.length < 5 || email.length > 200) throw new HttpError(400, "An email is required.");
     if (name.length < 2 || name.length > 120) throw new HttpError(400, "A name is required.");
+    /* NOT NULL in the schema, so a request without one is a 500 that says
+       nothing. It is asked for on the form; this is for anything that is not
+       the form. */
+    if (!role || role.length > 32) throw new HttpError(400, "A role is required.");
 
     /* One pending request per address. Asking twice is somebody wondering
        whether the first went through, not a second person. */
@@ -84,7 +88,7 @@ export default {
 
     await run(
       "insert into access_requests (created_at, email, name, requested_role, note, status) values (utc_timestamp(6), ?, ?, ?, ?, 'pending')",
-      [email, name, role || null, trimmed(input.note).slice(0, 1000) || null],
+      [email, name, role, trimmed(input.note).slice(0, 1000) || null],
       env,
     );
     json(response, 201, { ok: true });
@@ -134,7 +138,7 @@ export default {
       placeId = rows.length ? wanted : null;
     }
 
-    await run(
+    const result = await run(
       `insert into enquiries
          (name, email, phone, message, company, enquiry_type, product, quantity,
           city, country, source, page, place_id, status, priority, handled, archived, created_at, updated_at)
@@ -153,6 +157,23 @@ export default {
         entry.source || null,
         entry.page || null,
         placeId,
+      ],
+      env,
+    );
+
+    /* The history starts here. log_lead_change() fired on insert, so every
+       enquiry from the site opened its own feed; only the manual "add a
+       lead" path wrote one after the move, and 0012 backfilled the old rows
+       precisely because a feed that begins with a cliff was a bug. */
+    await run(
+      "insert into lead_events (enquiry_id, actor_id, kind, detail, created_at) values (?, NULL, 'created', ?, utc_timestamp(6))",
+      [
+        result.insertId,
+        JSON.stringify({
+          name: entry.name,
+          source: entry.source || null,
+          product: entry.product || null,
+        }),
       ],
       env,
     );

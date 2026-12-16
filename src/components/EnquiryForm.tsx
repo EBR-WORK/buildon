@@ -149,7 +149,9 @@ export default function EnquiryForm({
      Fetched when a product is chosen rather than on page load — nobody who
      never opens a form should cost a request, and this project has already had
      a month's egress spent by a poll it did not need. */
-  const [places, setPlaces] = useState<Place[]>([]);
+  /* id and name, which is all the public endpoint sends and all this needs —
+     it matches a chosen branch name back to an id. */
+  const [places, setPlaces] = useState<Pick<Place, "id" | "name">[]>([]);
 
   useEffect(() => {
     if (!product || places.length > 0) return;

@@ -110,7 +110,13 @@ export async function listLeads(): Promise<Lead[]> {
  * might be that the request was refused.
  */
 export async function listPlaces(): Promise<Place[]> {
-  const { places } = await api<{ places: Place[] }>("/api/places");
+  /* Open ones only. The close dialog promises that a closed branch "stops
+     being offered on new leads", and this is the list that keeps or breaks
+     that promise — sharing an endpoint with listAllPlaces(), which wants
+     every row, quietly reintroduced the regression that docstring describes. */
+  const { places } = await api<{ places: Place[] }>("/api/places", {
+    query: { active: "true" },
+  });
   return places;
 }
 
@@ -402,6 +408,8 @@ export async function addLead(entry: {
       product: entry.product?.trim() || undefined,
       quantity: entry.quantity ?? undefined,
       source: entry.source,
+      enquiry_type: entry.enquiryType?.trim() || undefined,
+      place_id: entry.placeId ?? undefined,
     },
   });
 

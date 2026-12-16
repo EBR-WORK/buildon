@@ -18,6 +18,7 @@ import { HttpError, json, must } from "../lib/http.js";
 import { all, one, run, transaction } from "../lib/db.js";
 import {
   canAssignLeads,
+  Refused,
   canManageJobs,
   canSeeAllLeads,
   guardOwnedLead,
@@ -205,7 +206,7 @@ export default {
 
     await transaction(async (connection) => {
       const [[lead]] = await connection.query(
-        "select id, assigned_to, status, place_id from enquiries where id = ? for update",
+        "select id, assigned_to, status, place_id, archived, priority from enquiries where id = ? for update",
         [request.params.id],
       );
       if (!lead) throw new HttpError(404, "No such lead.");
@@ -226,6 +227,42 @@ export default {
            answer GET gives, so PATCH does not confirm what GET hides. */
         if (!canSeeAllLeads(actor)) throw new HttpError(404, "No such lead.");
         throw new HttpError(403, "That lead belongs to somebody else.");
+      }
+
+      /**
+       * May this person hold this lead?
+       *
+       * check_lead_assignee() and not migrated, so three rules went with it:
+       * a lead could be given to somebody in a different branch, to an id
+       * with no profile at all, and the branch no longer filled itself in.
+       *
+       * assigneesFor() in the panel filters the dropdown and its own comment
+       * says why that is not enough — "The database enforces the same thing
+       * in check_lead_assignee(), so this is the convenience and that is the
+       * rule. A list that merely looked filtered would be the worst of both."
+       * It was merely looking filtered.
+       */
+      if ("assigned_to" in changes && changes.assigned_to && changes.assigned_to !== lead.assigned_to) {
+        const [[assignee]] = await connection.query(
+          "select role, place_id from profiles where id = ?",
+          [changes.assigned_to],
+        );
+        if (!assignee) throw new Refused("That account cannot hold leads.");
+
+        /* Super admins and marketing have no branch of their own — somebody
+           has to be able to hold a lead that has not been placed yet, and
+           that is the pile they work from. */
+        if (assignee.role !== "super_admin" && assignee.role !== "marketing") {
+          const place = "place_id" in changes ? changes.place_id : lead.place_id;
+          if (place !== null && assignee.place_id !== place) {
+            throw new Refused("That person works in a different place from this lead.");
+          }
+          /* How the first assignment decides a branch without anyone typing
+             one. */
+          if (place === null && assignee.place_id !== null) {
+            changes.place_id = assignee.place_id;
+          }
+        }
       }
 
       /* Reassignment first: it decides whether a handover is allowed at all,
@@ -276,6 +313,19 @@ export default {
           sets.push("assigned_by = NULL", "assigned_at = NULL");
         }
       }
+      /* The archive stamps. enquiry_mark_archived() wrote them and was not
+         migrated, so archived_at was always null for anything archived from
+         now on — and the column is sent to the panel, which means "when did
+         we drop it" quietly lost its date. */
+      if ("archived" in changes && Boolean(changes.archived) !== Boolean(lead.archived)) {
+        if (changes.archived) {
+          sets.push("archived_at = utc_timestamp(6)", "archived_by = ?");
+          params.push(actor?.id ?? null);
+        } else {
+          sets.push("archived_at = NULL", "archived_by = NULL");
+        }
+      }
+
       sets.push("updated_at = utc_timestamp(6)");
 
       await connection.query(
@@ -291,6 +341,11 @@ export default {
         const kind =
           field === "assigned_to" && !value ? "unassigned" : EVENT_KIND[field];
         if (!kind) continue;
+        /* Only what actually moved. log_lead_change compared old and new with
+           `is distinct from`; logging every key PRESENT meant assign() — which
+           always sends assigned_to — and updateLead — which always sends
+           place_id — wrote an event on edits that changed neither. */
+        if (value === lead[field]) continue;
         await connection.query(
           "insert into lead_events (enquiry_id, actor_id, kind, detail, created_at) values (?, ?, ?, ?, utc_timestamp(6))",
           [request.params.id, actor?.id ?? null, kind, JSON.stringify({ [field]: value })],
@@ -325,8 +380,9 @@ export default {
     const result = await run(
       `insert into enquiries
          (name, email, phone, message, company, product, quantity, source,
+          enquiry_type, place_id,
           status, priority, handled, archived, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 0, 0, utc_timestamp(6), utc_timestamp(6))`,
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 0, 0, utc_timestamp(6), utc_timestamp(6))`,
       [
         name,
         String(input.email ?? "").trim() || "no-email@buildon.co.in",
@@ -336,6 +392,10 @@ export default {
         input.product ? String(input.product).slice(0, 120) : null,
         Number.isInteger(input.quantity) ? input.quantity : null,
         String(input.source ?? "Added by hand").slice(0, 60),
+        /* Both were accepted by addLead and sent nowhere — a lead entered
+           with a branch chosen lost the branch on the way in. */
+        input.enquiry_type ? String(input.enquiry_type).slice(0, 100) : null,
+        Number.isInteger(input.place_id) ? input.place_id : null,
       ],
       env,
     );
@@ -446,7 +506,15 @@ export default {
   /** The branches a lead can be assigned to. Staff only — it is not public
       here, unlike the form's own list, which is active branches by name. */
   "GET /api/places": async (request, response, { env }) => {
-    const rows = await all("select id, name, active from places order by name", [], env);
+    /* `?active=true` for the lists that offer a branch; everything for the
+       screen that manages them. One endpoint, because one of those two
+       answers is always wrong for the other caller. */
+    const open = request.query.get("active") === "true";
+    const rows = await all(
+      "select id, name, active from places" + (open ? " where active = 1" : "") + " order by name",
+      [],
+      env,
+    );
     json(response, 200, { places: rows });
   },
 

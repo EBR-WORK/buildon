@@ -111,7 +111,7 @@ PDF is gone from the disk.
 `canManageJobs` is super_admin + hr. `0007` and `0015` both say delete is
 `is_super_admin()`. Widening, over personal data.
 
-### 7. Sales cannot tick off a task on their own lead — *reported*
+### 7. ~~Sales cannot tick off a task on their own lead~~ — FIXED
 `0014` splits insert from update precisely so they can: creating a task is
 presales's, finishing one is "the person who did the thing says it is done".
 The endpoint checks a role and not the row.
@@ -134,18 +134,18 @@ Checked in the browser as a salesperson: the Leads screen renders, every call
 answers 200, and the directory returns 19 people while the assignable list
 returns 9 — marketing, presales, sales, super_admin.
 
-### 9. Reading settings is now super-admin only — *reported*
+### 9. ~~Reading settings is now super-admin only~~ — FIXED
 `0015` deliberately made it `is_staff()`. Restrictive drift, low impact today
 because `deploy.ts` still reads settings through Supabase.
 
-### 10. A lead can be assigned to the wrong branch, or to nobody — *reported*
+### 10. ~~A lead can be assigned to the wrong branch, or to nobody~~ — FIXED
 `check_lead_assignee()` raised when the assignee was in a different branch or
 had no profile, and filled in the lead's branch from theirs on first
 assignment. Not migrated. `assigneesFor()` still filters the dropdown and its
 own comment says "a list that merely looked filtered would be the worst of
 both" — which is now what it is.
 
-### 11. Closed branches are offered on new leads — *verified*
+### 11. ~~Closed branches are offered on new leads~~ — FIXED
 `listLeads`'s companion `listPlaces()` used to ask for active branches only;
 it now shares an endpoint with `listAllPlaces()`, which wants all of them. The
 close dialog promises a closed branch "stops being offered on new leads".
@@ -167,18 +167,18 @@ overwrite, so "who wrote this" is inverted for everything from now on.
 credited to Alice, not to Bob who replaced it. Before the fix it would have
 read Bob.
 
-### 14. Website enquiries get no `created` event — *reported*
+### 14. ~~Website enquiries get no `created` event~~ — FIXED
 `log_lead_change()` fired on insert, so every enquiry from the site started
 its history. Only the manual "add a lead" path writes one now. Leads from the
 website have an empty history.
 
-### 15. Events are written for fields that did not change — *reported*
+### 15. ~~Events are written for fields that did not change~~ — FIXED
 The trigger compared old and new; the API logs every key present in the
 request. `assign()` always sends `assigned_to` and `updateLead` always sends
 `place_id`, so edits that changed neither still write an event. The payload
 also lost the previous value.
 
-### 16. `archived_at` and `archived_by` are never set — *reported*
+### 16. ~~`archived_at` and `archived_by` are never set~~ — FIXED
 Another trigger with no replacement. The column is sent to the panel and will
 be null for everything archived from now on.
 
@@ -227,17 +227,17 @@ with career's stamp deliberately stale answers 409 and **neither** section
 changes — before the fix faq would already have been committed. Saving both
 with valid stamps writes both.
 
-### 20. Five lists lost their ordering — *reported*
+### 20. ~~Five lists lost their ordering~~ — FIXED
 Leads (unassigned first), access requests (pending first), applications
 (unhandled first), tasks (open first), notes (newest first) — each was a
 deliberate, commented sort. All now fall back to `created_at`. The row limits
 that went with them were dropped too, so applications and tasks are unbounded.
 
-### 21. `addLead` drops the branch and the enquiry type — *reported*
+### 21. ~~`addLead` drops the branch and the enquiry type~~ — FIXED
 The function still accepts them; neither is sent and the endpoint has no
 column for them.
 
-### 22. A long value is a 500, not a 400 — *reported*
+### 22. ~~A long value is a 500, not a 400~~ — FIXED
 `notification_*.stream`, `settings.key` and `access_requests.requested_role`
 are written without a length or null check.
 
@@ -249,6 +249,21 @@ clock while comparing against the database's, so a drifting DB clock skips
 changes every poll.
 
 ---
+
+## What is left
+
+Everything above is fixed except **#18** — the emails and the rebuild hook —
+which is not a defect but points 6, 7 and 8 of the migration plan, waiting on
+the Odoo and mail credentials.
+
+Two of #23's three are fixed (the branch type, the long-value checks). The
+third is cosmetic: the CV link's `try/catch` is dead because `window.open`
+does not throw on a 403, so a refused CV opens a tab showing JSON instead of
+a notification. Worth tidying when that screen is next touched.
+
+The clock note in #23 was checked and is not a problem here: the polling
+endpoint reseeds `since` from the SERVER's timestamp, which is the fix it
+describes.
 
 ## Where the audit found nothing
 
