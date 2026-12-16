@@ -158,6 +158,24 @@ export default {
       );
       if (!lead) throw new HttpError(404, "No such lead.");
 
+      /* May this person write to a lead AT ALL?
+       *
+       * RLS had exactly two UPDATE policies on enquiries: can_assign_leads(),
+       * or assigned_to = auth.uid(). Nothing else could touch the row.
+       *
+       * Without this the guards below were the only gate, and both of them
+       * return early for an UNASSIGNED lead — so any signed-in account, HR
+       * and content editors included, could claim any unassigned lead by
+       * guessing a sequential id. Sales could not previously see one, let
+       * alone write it, and presales was read-only on the lead row by design.
+       */
+      if (actor !== null && !canAssignLeads(actor) && actor.id !== lead.assigned_to) {
+        /* 404, not 403, for a lead this person cannot even see — the same
+           answer GET gives, so PATCH does not confirm what GET hides. */
+        if (!canSeeAllLeads(actor)) throw new HttpError(404, "No such lead.");
+        throw new HttpError(403, "That lead belongs to somebody else.");
+      }
+
       /* Reassignment first: it decides whether a handover is allowed at all,
          and guardOwnedLead defers to it rather than refusing the handover as
          somebody else's lead. */

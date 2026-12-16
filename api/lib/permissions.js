@@ -115,6 +115,23 @@ export function guardOwnedLead(actor, lead, changes) {
   /* A handover is guardReassignment's question, not this one. */
   if ("assigned_to" in changes && changes.assigned_to !== lead.assigned_to) return;
   if (actor.id === lead.assigned_to) return;
+
+  /* Marketing and the super admin may correct the DETAILS of somebody else's
+     lead — 0024 spends three paragraphs on why: a misheard phone number is
+     theirs to fix, and waiting for the owner to come back is how a lead goes
+     cold. What they may not do is move it through the pipeline, because the
+     status is the owner's account of their own work.
+     
+     This carve-out was missing when the file was first written and marketing
+     could not correct anything. */
+  if (canAssignLeads(actor)) {
+    const moved =
+      ("status" in changes && changes.status !== lead.status) ||
+      ("priority" in changes && changes.priority !== lead.priority);
+    if (!moved) return;
+    throw new Refused("Only the person a lead is assigned to can move it along.");
+  }
+
   throw new Refused("That lead belongs to somebody else.");
 }
 
@@ -130,8 +147,20 @@ export function guardReassignment(actor, lead, changes) {
   if (changes.assigned_to === lead.assigned_to) return;
   if (!lead.assigned_to) return;
   if (actor === null) return;
-  if (canAssignLeads(actor)) return;
-  throw new Refused("Only marketing can reassign a lead that already has an owner.");
+
+  /* A SUPER ADMIN, and nobody else. 0023 is unambiguous and its header says
+     why: "Marketing hands leads out… What it may not do is take one back off
+     a salesperson who is already working it, or move it quietly to somebody
+     else."
+     
+     This read canAssignLeads — super_admin AND marketing — which handed
+     marketing a power the database had taken off them on purpose. Copied from
+     the migration now, not from the shape of the neighbouring function. */
+  if (isSuperAdmin(actor)) return;
+
+  throw new Refused(
+    "That lead is already assigned. Only a super admin can change who it belongs to.",
+  );
 }
 
 /**
