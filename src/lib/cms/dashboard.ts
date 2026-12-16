@@ -14,8 +14,8 @@
  * below them without being fetched again.
  */
 
-import { supabase } from "./supabase";
-import { LEAD_STATUSES, type Lead, type LeadStatus, type Place } from "./leads";
+import { api } from "./api";
+import { LEAD_STATUSES, type Lead, type LeadNote, type LeadStatus, type Place } from "./leads";
 
 export type Activity = {
   id: string;
@@ -42,44 +42,11 @@ const sinceStartOfMonth = () => {
 };
 
 export async function loadDashboard(): Promise<Dashboard> {
-  if (!supabase) throw new Error("not-configured");
-
-  /* In parallel, and each one allowed to come back empty: a role that may not
-     read applications gets [] from the policy rather than an error, and the
-     card simply reads zero. Refusing to render the whole screen because one
-     card is not for you would be the wrong shape. */
-  const [leadRows, placeRows, staffRows, careerRow, applicationRows] = await Promise.all([
-    supabase
-      .from("enquiries")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(500),
-    supabase.from("places").select("id,name,active").order("name"),
-    supabase.from("profiles").select("id,email"),
-    supabase.from("content").select("data").eq("key", "career").maybeSingle(),
-    supabase.from("applications").select("id,handled"),
-  ]);
-
-  if (leadRows.error) throw new Error(leadRows.error.message);
-
-  const jobs = (careerRow.data?.data as { jobs?: { live?: boolean }[] } | undefined)?.jobs ?? [];
-
-  return {
-    leads: (leadRows.data ?? []) as Lead[],
-    places: ((placeRows.data ?? []) as Place[]).filter((place) => place.active),
-    names: Object.fromEntries(
-      ((staffRows.data ?? []) as { id: string; email: string }[]).map((row) => [
-        row.id,
-        row.email,
-      ]),
-    ),
-    /* `live !== false`, matching how the site reads it: an opening written
-       before the flag existed has no `live` key and is shown. */
-    activeJobs: jobs.filter((job) => job.live !== false).length,
-    newApplications: ((applicationRows.data ?? []) as { handled: boolean }[]).filter(
-      (row) => !row.handled,
-    ).length,
-  };
+  /* One request where there were five. The API does the five, and keeps the
+     rule that mattered about them: a card the caller may not see comes back
+     as zero rather than as an error, because refusing the whole screen
+     because one card is not for you is the wrong shape. */
+  return api<Dashboard>("/api/dashboard");
 }
 
 /* ------------------------------------------------------------- aggregates */
@@ -164,19 +131,8 @@ export function recentActivity(
 }
 
 export async function recentNotes(limit = 20) {
-  if (!supabase) return [];
-  const { data } = await supabase
-    .from("enquiry_notes")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(limit);
-  return (data ?? []) as {
-    id: number;
-    enquiry_id: number;
-    author_id: string | null;
-    body: string;
-    created_at: string;
-  }[];
+  const { notes } = await api<{ notes: LeadNote[] }>("/api/notes/recent", { query: { limit } });
+  return notes;
 }
 
 export type { LeadStatus };

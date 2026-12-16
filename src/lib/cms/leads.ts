@@ -14,7 +14,7 @@
  * screen does not have to ask who is looking.
  */
 
-import { supabase } from "./supabase";
+import { api, ApiError } from "./api";
 import type { AdminRole } from "./roles";
 
 export const LEAD_STATUSES = [
@@ -89,21 +89,8 @@ export type LeadNote = {
 };
 
 export async function listLeads(): Promise<Lead[]> {
-  if (!supabase) throw new Error("not-configured");
-
-  const { data, error } = await supabase
-    .from("enquiries")
-    .select("*")
-    /* Unassigned first, then newest. Opening this list is "what has nobody
-       picked up", and sorting by date alone buries that under everything
-       already in hand. For a salesperson, whose rows are all assigned, the
-       first key is constant and the second does the work. */
-    .order("assigned_to", { ascending: true, nullsFirst: true })
-    .order("created_at", { ascending: false })
-    .limit(500);
-
-  if (error) throw new Error(error.message);
-  return (data ?? []) as Lead[];
+  const { leads } = await api<{ leads: Lead[] }>("/api/leads", { query: { limit: 500 } });
+  return leads;
 }
 
 /**
@@ -120,16 +107,8 @@ export async function listLeads(): Promise<Lead[]> {
  * might be that the request was refused.
  */
 export async function listPlaces(): Promise<Place[]> {
-  if (!supabase) return [];
-
-  const { data, error } = await supabase
-    .from("places")
-    .select("id,name,active")
-    .eq("active", true)
-    .order("name");
-
-  if (error) throw new Error(error.message);
-  return (data ?? []) as Place[];
+  const { places } = await api<{ places: Place[] }>("/api/places");
+  return places;
 }
 
 /**
@@ -140,13 +119,8 @@ export async function listPlaces(): Promise<Place[]> {
  * here would make the panel disagree with how the team actually works.
  */
 export async function listStaff(): Promise<Staff[]> {
-  if (!supabase) return [];
-  const { data } = await supabase
-    .from("profiles")
-    .select("id,email,role,place_id")
-    .in("role", ["sales", "marketing", "presales", "super_admin"])
-    .order("email");
-  return (data ?? []) as Staff[];
+  const { staff } = await api<{ staff: Staff[] }>("/api/staff");
+  return staff;
 }
 
 /**
@@ -158,16 +132,21 @@ export async function listStaff(): Promise<Staff[]> {
  * find it unchanged on reload.
  */
 async function patch(id: number, values: Partial<Lead>, refused: string) {
-  if (!supabase) throw new Error("The database is not configured.");
+  try {
+    await api(`/api/leads/${id}`, { method: "PATCH", body: values });
+  } catch (error) {
+    /* The guards answer 403 with their own words — "That lead belongs to
+       somebody else", "Only marketing can reassign a lead that already has an
+       owner" — and those are written for the person reading them. The
+       caller's own `refused` is the fallback for everything else.
 
-  const { data, error } = await supabase
-    .from("enquiries")
-    .update(values)
-    .eq("id", id)
-    .select("id");
-
-  if (error) throw new Error(error.message);
-  if (!data || data.length === 0) throw new Error(refused);
+       This is the part the row policies used to do by filtering: an update
+       they refused was not an error, it was a success that changed nothing,
+       so the panel had to count rows to notice. Now it is told. */
+    if (error instanceof ApiError && error.status === 403) throw new Error(error.message);
+    if (error instanceof ApiError && error.status === 404) throw new Error(refused);
+    throw error;
+  }
 }
 
 export const assignLead = (id: number, to: string | null, placeId: number | null) =>
@@ -366,18 +345,7 @@ export const archiveLead = (id: number, archived: boolean) =>
  * bot — where archiving only moves the clutter somewhere else.
  */
 export async function deleteLead(id: number) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data, error } = await supabase
-    .from("enquiries")
-    .delete()
-    .eq("id", id)
-    .select("id");
-
-  if (error) throw new Error(error.message);
-  if (!data || data.length === 0) {
-    throw new Error("That did not delete. Only a super admin can remove a lead.");
-  }
+  await api(`/api/leads/${id}`, { method: "DELETE" });
 }
 
 /* ----------------------------------------------------------- manual intake */
@@ -405,31 +373,24 @@ export async function addLead(entry: {
   enquiryType?: string;
   placeId?: number | null;
 }) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const message = entry.message?.trim();
-
-  const { data, error } = await supabase
-    .from("enquiries")
-    .insert({
+  const { id } = await api<{ id: number }>("/api/leads", {
+    body: {
       name: entry.name.trim(),
       phone: entry.phone.trim(),
-      /* The policy wants a plausible address and a manual lead may genuinely
-         not have one. A placeholder nobody will mail is better than a column
-         of empty strings, and it is obvious on sight. */
+      /* A manual lead may genuinely have no address. A placeholder nobody
+         will mail beats a column of empty strings, and it is obvious on
+         sight. */
       email: entry.email.trim() || "no-email@buildon.co.in",
-      message: message && message.length >= 10 ? message : `Taken by hand. ${entry.source}.`,
-      company: entry.company?.trim() || null,
-      product: entry.product?.trim() || null,
-      quantity: entry.quantity ?? null,
-      enquiry_type: entry.enquiryType?.trim() || null,
+      message: entry.message?.trim() || `Taken by hand. ${entry.source}.`,
+      company: entry.company?.trim() || undefined,
+      product: entry.product?.trim() || undefined,
+      quantity: entry.quantity ?? undefined,
       source: entry.source,
-      place_id: entry.placeId ?? null,
-    })
-    .select("*");
+    },
+  });
 
-  if (error) throw new Error(error.message);
-  return data?.[0] as Lead;
+  const { lead } = await api<{ lead: Lead }>(`/api/leads/${id}`);
+  return lead;
 }
 
 /* ------------------------------------------------------------------ export */
@@ -569,42 +530,17 @@ export type LeadEvent = {
 };
 
 export async function listEvents(enquiryId: number): Promise<LeadEvent[]> {
-  if (!supabase) return [];
-  const { data } = await supabase
-    .from("lead_events")
-    .select("*")
-    .eq("enquiry_id", enquiryId)
-    .order("created_at", { ascending: false });
-  return (data ?? []) as LeadEvent[];
+  const { events } = await api<{ events: LeadEvent[] }>(`/api/leads/${enquiryId}/events`);
+  return events;
 }
 
 /* ------------------------------------------------------------------ notes */
 
 export async function listNotes(enquiryId: number): Promise<LeadNote[]> {
-  if (!supabase) return [];
-  const { data } = await supabase
-    .from("enquiry_notes")
-    .select("*")
-    .eq("enquiry_id", enquiryId)
-    .order("created_at", { ascending: false });
-  return (data ?? []) as LeadNote[];
+  const { notes } = await api<{ notes: LeadNote[] }>(`/api/leads/${enquiryId}/notes`);
+  return notes;
 }
 
 export async function addNote(enquiryId: number, body: string) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data: session } = await supabase.auth.getSession();
-  const authorId = session.session?.user.id;
-  if (!authorId) throw new Error("Your session has expired. Sign in again.");
-
-  const { data, error } = await supabase
-    .from("enquiry_notes")
-    .insert({ enquiry_id: enquiryId, author_id: authorId, body: body.trim() })
-    .select("*");
-
-  if (error) throw new Error(error.message);
-  if (!data || data.length === 0) {
-    throw new Error("That did not save. You can only add notes to leads you can see.");
-  }
-  return data[0] as LeadNote;
+  await api(`/api/leads/${enquiryId}/notes`, { body: { body } });
 }

@@ -18,8 +18,10 @@ import { HttpError, json, must } from "../lib/http.js";
 import { all, one, run, transaction } from "../lib/db.js";
 import {
   canAssignLeads,
+  canManageJobs,
   canSeeAllLeads,
   guardOwnedLead,
+  isSuperAdmin,
   guardReassignment,
   leadScope,
 } from "../lib/permissions.js";
@@ -195,6 +197,67 @@ export default {
     json(response, 200, { lead });
   },
 
+  /**
+   * A lead taken by hand — a phone call, a trade fair, a walk-in.
+   *
+   * Only for people who may see all leads: adding one is putting work into
+   * somebody's queue, and a salesperson who may only see their own has no
+   * business creating rows for the desk.
+   *
+   * The email placeholder is kept exactly as the panel wrote it. A lead with
+   * no address still has to go somewhere, and the notification code already
+   * knows not to write to no-email@buildon.co.in.
+   */
+  "POST /api/leads": async (request, response, { env, actor, input }) => {
+    must(canSeeAllLeads(actor) || canAssignLeads(actor), "You cannot add a lead.");
+
+    const name = String(input.name ?? "").trim();
+    const phone = String(input.phone ?? "").trim();
+    if (name.length < 2 || phone.length < 6) {
+      throw new HttpError(400, "A lead needs a name and a phone number.");
+    }
+
+    const result = await run(
+      `insert into enquiries
+         (name, email, phone, message, company, product, quantity, source,
+          status, priority, handled, archived, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 0, 0, utc_timestamp(6), utc_timestamp(6))`,
+      [
+        name,
+        String(input.email ?? "").trim() || "no-email@buildon.co.in",
+        phone,
+        String(input.message ?? "").trim() || "Added by hand.",
+        input.company ? String(input.company).slice(0, 200) : null,
+        input.product ? String(input.product).slice(0, 120) : null,
+        Number.isInteger(input.quantity) ? input.quantity : null,
+        String(input.source ?? "Added by hand").slice(0, 60),
+      ],
+      env,
+    );
+
+    await run(
+      "insert into lead_events (enquiry_id, actor_id, kind, detail, created_at) values (?, ?, 'created', ?, utc_timestamp(6))",
+      [result.insertId, actor?.id ?? null, JSON.stringify({ name, source: input.source ?? "Added by hand" })],
+      env,
+    );
+
+    json(response, 201, { id: result.insertId });
+  },
+
+  /**
+   * Remove a lead. Super admin only, as the policy had it.
+   *
+   * An enquiry is a record of somebody asking, and deleting one is not an
+   * ordinary correction — a wrong status is fixed by changing it, and a lead
+   * that should not be worked is archived.
+   */
+  "DELETE /api/leads/:id": async (request, response, { env, actor }) => {
+    must(isSuperAdmin(actor), "Only a super admin can delete a lead.");
+    const result = await run("delete from enquiries where id = ?", [request.params.id], env);
+    if (!result.affectedRows) throw new HttpError(404, "No such lead.");
+    json(response, 200, { ok: true });
+  },
+
   /** What has happened to this lead. Same scope as reading the lead itself. */
   "GET /api/leads/:id/events": async (request, response, { env, actor }) => {
     const scope = leadScope(actor);
@@ -211,6 +274,68 @@ export default {
       env,
     );
     json(response, 200, { events: rows });
+  },
+
+  /**
+   * Everything the dashboard draws, in one request.
+   *
+   * Five queries on Supabase, each allowed to come back empty: a role that
+   * may not read applications got [] from the policy rather than an error,
+   * and the card simply read zero. Refusing the whole screen because one card
+   * is not for you is the wrong shape, and it is the shape an endpoint falls
+   * into by default — so the permission checks here return zero rather than
+   * throwing.
+   */
+  "GET /api/dashboard": async (request, response, { env, actor }) => {
+    const scope = leadScope(actor);
+
+    const [leads, places, staff, career, applications] = await Promise.all([
+      all(
+        `select ${COLUMNS} from enquiries where ${scope.sql} order by created_at desc limit 500`,
+        scope.params,
+        env,
+      ),
+      all("select id, name, active from places order by name", [], env),
+      all("select id, email from profiles", [], env),
+      one("select data from content where `key` = 'career'", [], env),
+      canManageJobs(actor)
+        ? all("select id, handled from applications", [], env)
+        : Promise.resolve([]),
+    ]);
+
+    /* `live !== false`, matching how the site reads it: an opening written
+       before the flag existed has no `live` key and is shown. */
+    let jobs = [];
+    try {
+      const parsed = typeof career?.data === "string" ? JSON.parse(career.data) : career?.data;
+      jobs = parsed?.jobs ?? [];
+    } catch {
+      jobs = [];
+    }
+
+    json(response, 200, {
+      leads,
+      places: places.filter((place) => place.active),
+      names: Object.fromEntries(staff.map((row) => [row.id, row.email])),
+      activeJobs: jobs.filter((job) => job.live !== false).length,
+      newApplications: applications.filter((row) => !row.handled).length,
+    });
+  },
+
+  /** The latest notes across the leads this person may see. */
+  "GET /api/notes/recent": async (request, response, { env, actor }) => {
+    const scope = leadScope(actor);
+    const limit = Math.min(Number(request.query.get("limit") ?? 20), 100);
+    const rows = await all(
+      `select n.id, n.enquiry_id, n.author_id, n.body, n.created_at
+         from enquiry_notes n
+         join enquiries e on e.id = n.enquiry_id
+        where ${scope.sql.replace(/(assigned_to)/g, "e.$1")}
+        order by n.created_at desc limit ?`,
+      [...scope.params, limit],
+      env,
+    );
+    json(response, 200, { notes: rows });
   },
 
   /** The branches a lead can be assigned to. Staff only — it is not public
