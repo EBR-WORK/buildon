@@ -119,8 +119,21 @@ export async function listPlaces(): Promise<Place[]> {
  * here would make the panel disagree with how the team actually works.
  */
 export async function listStaff(): Promise<Staff[]> {
-  const { staff } = await api<{ staff: Staff[] }>("/api/staff");
-  return staff;
+  /* The roles a lead can belong to, not the whole directory — the old query
+     filtered on these four and nothing enforced it, so a lead could be
+     assigned to a content editor. The filter is the API's now.
+
+     Returns [] rather than throwing, as it used to. This list sits beside the
+     leads in one Promise.all, and a directory that fails must not take the
+     leads down with it. */
+  try {
+    const { staff } = await api<{ staff: Staff[] }>("/api/staff", {
+      query: { assignable: "true" },
+    });
+    return staff;
+  } catch {
+    return [];
+  }
 }
 
 /**

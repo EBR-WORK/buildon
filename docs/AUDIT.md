@@ -86,11 +86,23 @@ That is now what happens, in `UPLOADS_DIR`, for every deleted application.
 presales's, finishing one is "the person who did the thing says it is done".
 The endpoint checks a role and not the row.
 
-### 8. The leads screen breaks for salespeople — *reported*
+### 8. ~~The leads screen breaks for salespeople~~ — FIXED
 `GET /api/staff` refuses anyone who is not marketing/presales/super_admin, but
 RLS let any staff member read `profiles`. `LeadsTable` loads leads, places and
 staff together, so a 403 on staff takes the whole table down — a salesperson
 sees an error instead of their own leads.
+
+**Fixed**, and #12 with it, because they are the same function. The directory
+is open to any signed-in staff member again — 0019 settled that deliberately:
+"This is a staff directory, and a CRM without one cannot say who did what."
+`?assignable=true` narrows it to the four roles a lead can belong to, which
+the old client-side query did and nothing enforced; that is the API's job now.
+`listStaff` returns [] on failure as it used to, so a directory that fails
+cannot take the leads down with it.
+
+Checked in the browser as a salesperson: the Leads screen renders, every call
+answers 200, and the directory returns 19 people while the assignable list
+returns 9 — marketing, presales, sales, super_admin.
 
 ### 9. Reading settings is now super-admin only — *reported*
 `0015` deliberately made it `is_staff()`. Restrictive drift, low impact today
@@ -108,7 +120,7 @@ both" — which is now what it is.
 it now shares an endpoint with `listAllPlaces()`, which wants all of them. The
 close dialog promises a closed branch "stops being offered on new leads".
 
-### 12. HR and content editors appear as possible lead owners — *reported*
+### 12. ~~HR and content editors appear as possible lead owners~~ — FIXED with #8
 The old query restricted the list to sales, marketing, presales and super
 admin. With 10 above, a lead can actually be assigned to a content editor.
 

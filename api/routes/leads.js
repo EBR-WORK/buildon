@@ -403,14 +403,33 @@ export default {
     json(response, 200, { places: rows });
   },
 
-  /** Who a lead can be assigned to. Only for the people who may assign. */
-  "GET /api/staff": async (request, response, { env, actor }) => {
-    must(canAssignLeads(actor) || canSeeAllLeads(actor), "You cannot see the staff list.");
+  /**
+   * The staff directory.
+   *
+   * Any signed-in member of staff, which is what 0019 settled deliberately:
+   * "This is a staff directory, and a CRM without one cannot say who did
+   * what." There is nothing sensitive in a row — an address and a role.
+   *
+   * It was restricted here to the people who may assign, and that broke the
+   * leads screen outright: LeadsTable loads leads, places and staff together,
+   * so a 403 on staff took the whole table down and a salesperson saw an
+   * error instead of their own leads.
+   *
+   * `?assignable=true` narrows it to the roles a lead can belong to. The
+   * dropdown asks for that; the directory does not. The old client-side query
+   * filtered on these four roles and nothing enforced it — which is how HR
+   * and content editors became possible lead owners.
+   */
+  "GET /api/staff": async (request, response, { env }) => {
+    const assignable = request.query.get("assignable") === "true";
     const rows = await all(
-      "select id, email, role, place_id from profiles order by email",
+      "select id, email, role, place_id from profiles" +
+        (assignable ? " where role in ('sales', 'marketing', 'presales', 'super_admin')" : "") +
+        " order by email",
       [],
       env,
     );
     json(response, 200, { staff: rows });
   },
+
 };
