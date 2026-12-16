@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Uploads, to the bucket the site serves from.
+ * Uploads, to the folder the site serves from.
  *
  * Before this, an upload was held in the draft as a data URL. That made the
  * panel's preview look right and the site show nothing: published.ts strips
@@ -10,8 +10,20 @@
  * anything that re-fetched it. The preview lied, and the only clue was a broken
  * image after a deploy.
  *
- * So a file now goes to Supabase Storage and what gets stored is its URL — a
- * real address the browser, the build and a visitor all resolve the same way.
+ * So a file now goes to the server and what gets stored is its URL — a real
+ * address the browser, the build and a visitor all resolve the same way.
+ *
+ * WHERE THE FILES ARE
+ *
+ * Under public_html/uploads/media, served by the web server straight from the
+ * disk at /uploads/media/... Not behind the API: that would mean every image
+ * on every page waking a Node process on shared hosting, to decide something
+ * that was never a decision. The API is only the way files get PUT there, and
+ * listed, and removed — the three things that need to know who is asking.
+ *
+ * The stored value is a site-relative path now, not an absolute URL into a
+ * bucket. One consequence worth knowing: the pages no longer depend on a third
+ * party being up to show an image.
  *
  * Images are still converted to webp first. Every image in public/ is a resized
  * webp, which is why 291 of them come to 11 MB; uploading a 4 MB phone photo
@@ -28,70 +40,90 @@ import {
   TARGET_BYTES as VIDEO_TARGET,
   type VideoFacts,
 } from "./video";
-import { supabase } from "./supabase";
+import { api, ApiError } from "./api";
 
+/** Where an upload is served from, which is also how one is recognised later. */
+const PUBLIC_PREFIX = "/uploads/media/";
+
+/** The bucket uploads used to live in. Kept only to recognise an old URL. */
 const BUCKET = process.env.NEXT_PUBLIC_SUPABASE_BUCKET ?? "media";
 
-/** Videos are stored as they arrive — see VideoField for why they are not re-encoded. */
-const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+/**
+ * As much as one upload may be.
+ *
+ * Was 200 MB, which the bucket would take. The API reads a body into memory,
+ * so this is now what it will hold at once -- and saying the same number here
+ * means an oversized file is refused before somebody spends a minute uploading
+ * it, rather than after, by a 413.
+ */
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 
 export type Uploaded = {
   /** The public URL to store and render. */
   url: string;
-  /** The path inside the bucket, so the file can be removed later. */
+  /** The path under the media folder, so the file can be removed later. */
   path: string;
   bytes: number;
   width?: number;
   height?: number;
 };
 
-/** Whether uploads can go anywhere other than the draft. */
-export const canUpload = () => supabase !== null;
+/**
+ * Whether uploads can go anywhere other than the draft.
+ *
+ * Always, now. It used to mean "are there Supabase credentials in this
+ * build", which was a real question because a developer could have none; the
+ * API is same-origin and is either up or not, and "not" is a failed upload
+ * with a message rather than a field that quietly refuses to accept a file.
+ *
+ * Kept as a function so the three call sites do not have to change, and
+ * because a build-time flag here would be the wrong shape for a server that
+ * can be down at ten and up at ten past.
+ */
+export const canUpload = () => true;
+
+/* The unique name is made on the server now.
+ *
+ * It used to be built here -- a timestamp, some noise, and the original name
+ * scrubbed -- because the browser was choosing the path in the bucket. The
+ * endpoint builds its own from a uuid and takes the extension from the content
+ * type rather than the name, so "cv.pdf.exe" cannot talk its way in. Doing it
+ * in both places would mean two rules for one guarantee.
+ */
 
 /**
- * A name that cannot collide and cannot be guessed from the original.
+ * Send one file, and take the server's word for where it landed.
  *
- * Two editors uploading `photo.jpg` in the same minute must not overwrite each
- * other, and a bucket is public — a predictable path would let anyone walk it.
+ * The body is the file itself with its type in a header -- no multipart. Both
+ * callers are ours, and a multipart parser is a sharp piece of code to write
+ * and a dependency to audit for an encoding nothing here needs.
  */
-function uniquePath(folder: string, filename: string) {
-  const safe = filename
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(-60);
-
-  const stamp = Date.now().toString(36);
-  const noise =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID().slice(0, 8)
-      : Math.random().toString(36).slice(2, 10);
-
-  return `${folder}/${stamp}-${noise}-${safe}`;
-}
-
-async function put(path: string, body: Blob, contentType: string): Promise<Uploaded> {
-  if (!supabase) throw new Error("The database is not configured, so there is nowhere to upload to.");
-
-  const { error } = await supabase.storage.from(BUCKET).upload(path, body, {
-    contentType,
-    /* Never overwrite: the path already carries a unique prefix, so a clash
-       here means something is wrong rather than something to paper over. */
-    upsert: false,
-  });
-
-  if (error) {
-    if (/row-level security|unauthorized|403/i.test(error.message)) {
-      throw new Error("You do not have permission to upload. Ask a super admin to check your access.");
+async function put(folder: string, filename: string, body: Blob, contentType: string): Promise<Uploaded> {
+  try {
+    const result = await api<{ path: string; url: string; bytes: number }>(
+      "/api/uploads/media",
+      {
+        method: "POST",
+        raw: body,
+        type: contentType,
+        query: { folder, name: filename },
+      },
+    );
+    return { url: result.url, path: result.path, bytes: result.bytes };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 401) {
+        throw new Error("You have been signed out. Sign in again and the upload will work.");
+      }
+      if (error.status === 403) {
+        throw new Error("You do not have permission to upload. Ask a super admin to check your access.");
+      }
+      /* 413 and 415 already say what is wrong and in what units, so they are
+         passed through rather than rewritten into something vaguer. */
+      throw new Error(error.message);
     }
-    if (/bucket not found/i.test(error.message)) {
-      throw new Error(`The "${BUCKET}" bucket does not exist. Apply 0001_content.sql.`);
-    }
-    throw new Error(error.message);
+    throw error;
   }
-
-  const { data } = supabase.storage.from(BUCKET).getPublicUrl(path);
-  return { url: data.publicUrl, path, bytes: body.size };
 }
 
 /**
@@ -107,7 +139,7 @@ export async function uploadImage(
 ): Promise<Uploaded & { prepared: PreparedImage }> {
   const prepared = await prepareImage(file);
 
-  const result = await put(uniquePath(folder, prepared.filename), prepared.blob, "image/webp");
+  const result = await put(folder, prepared.filename, prepared.blob, "image/webp");
   return { ...result, width: prepared.width, height: prepared.height, prepared };
 }
 
@@ -149,7 +181,7 @@ export async function uploadVideo(
      the file is small enough that nobody was asked. Either way it is not this
      function's place to spend a minute of someone's time unprompted. */
   if (compress === false || !needsCompression(facts, VIDEO_TARGET)) {
-    const result = await put(uniquePath(folder, file.name), file, file.type || "video/mp4");
+    const result = await put(folder, file.name, file, file.type || "video/mp4");
     return { ...result, facts, compressed: false };
   }
 
@@ -165,16 +197,16 @@ export async function uploadVideo(
   /* If the re-encode somehow came out larger — a very short clip at a high
      bitrate can — the original is the better file. */
   if (compressed.bytes >= file.size) {
-    const result = await put(uniquePath(folder, file.name), file, file.type || "video/mp4");
+    const result = await put(folder, file.name, file, file.type || "video/mp4");
     return { ...result, facts, compressed: false };
   }
 
   const name = file.name.replace(/\.[a-z0-9]+$/i, "") + "." + extensionFor(compressed.mimeType);
-  const result = await put(uniquePath(folder, name), compressed.blob, compressed.mimeType);
+  const result = await put(folder, name, compressed.blob, compressed.mimeType);
   return { ...result, facts, compressed: true };
 }
 
-/** One file already in the bucket, as the gallery lists it. */
+/** One file already uploaded, as the gallery lists it. */
 export type StoredFile = {
   url: string;
   path: string;
@@ -185,10 +217,10 @@ export type StoredFile = {
 };
 
 /**
- * What is already in a bucket folder, newest first.
+ * What is already in a folder, newest first.
  *
  * The galleries used to show only the manifest of files committed into
- * public/, so an upload vanished the moment it was made: it was in the bucket
+ * public/, so an upload vanished the moment it was made: it was on the disk
  * and on the page, but the picker that was meant to find it again had never
  * heard of it. Anyone wanting it on a second page had to upload it twice.
  *
@@ -196,33 +228,22 @@ export type StoredFile = {
  * with nothing uploaded in it is still a usable gallery.
  */
 export async function listUploads(folder: string): Promise<StoredFile[]> {
-  if (!supabase) return [];
-
-  const { data, error } = await supabase.storage.from(BUCKET).list(folder, {
-    limit: 200,
-    sortBy: { column: "created_at", order: "desc" },
-  });
-
-  if (error || !data) return [];
-
-  return data
-    /* list() returns folder placeholders alongside files; only a real file
-       carries metadata. */
-    .filter((file) => file.metadata)
-    .map((file) => {
-      const path = `${folder}/${file.name}`;
-      return {
-        url: supabase!.storage.from(BUCKET).getPublicUrl(path).data.publicUrl,
-        path,
-        name: file.name,
-        bytes: (file.metadata?.size as number | undefined) ?? 0,
-        uploadedAt: file.created_at ?? "",
-      };
+  try {
+    const { files } = await api<{ files: StoredFile[] }>("/api/uploads/media", {
+      query: { folder },
     });
+    return files;
+  } catch {
+    /* [] rather than throwing. A gallery with nothing uploaded in it is still
+       a usable gallery -- it still shows everything committed into public/ --
+       and an editor who came here to pick an existing picture should not be
+       met with an error because the listing failed. */
+    return [];
+  }
 }
 
 /**
- * Delete one file from the bucket, loudly.
+ * Delete one upload, loudly.
  *
  * removeUpload below swallows its errors because its callers are tidying up
  * after themselves and a failure changes nothing. This one is a button an
@@ -230,33 +251,50 @@ export async function listUploads(folder: string): Promise<StoredFile[]> {
  * sitting there looking deleted.
  */
 export async function deleteUpload(path: string) {
-  if (!supabase) throw new Error("The database is not configured, so there is nothing to delete from.");
-
-  const { error } = await supabase.storage.from(BUCKET).remove([path]);
-  if (!error) return;
-
-  if (/row-level security|unauthorized|403/i.test(error.message)) {
-    throw new Error("You do not have permission to delete uploads. Ask a super admin to check your access.");
+  try {
+    await api("/api/uploads/media", { method: "DELETE", query: { path } });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      throw new Error("You do not have permission to delete uploads. Ask a super admin to check your access.");
+    }
+    throw error instanceof Error ? error : new Error("That file could not be deleted.");
   }
-  throw new Error(error.message);
 }
 
 /** Remove a file that was uploaded here. Quiet on failure — see the callers. */
 export async function removeUpload(path: string) {
-  if (!supabase) return;
-  await supabase.storage.from(BUCKET).remove([path]).catch(() => {});
+  await deleteUpload(path).catch(() => {});
 }
+
+/* Two shapes count as ours, and the older one has to keep counting.
+ *
+ * An upload made today is `/uploads/media/folder/name.webp`. One made before
+ * the move is an absolute URL into the Supabase bucket, and those values are
+ * still sitting in content that nobody has edited since. Recognising only the
+ * new shape would make every old upload look like a file committed into
+ * public/ -- which is to say, undeletable through the panel and unrecognised
+ * by the gallery it came from.
+ *
+ * Nothing rewrites the old ones. They are addresses that still resolve, and a
+ * migration that rewrote them would be editing content to fix plumbing. They
+ * stop resolving when Supabase is switched off, and that is the moment to look
+ * at them, not this one. */
+const LEGACY_MARKER = `/storage/v1/object/public/${BUCKET}/`;
 
 /** Whether a stored value is one of ours, rather than a path in public/. */
 export function isUploadedUrl(value: string) {
-  return /^https?:\/\//.test(value) && value.includes(`/storage/v1/object/public/${BUCKET}/`);
+  if (value.startsWith(PUBLIC_PREFIX)) return true;
+  return /^https?:\/\//.test(value) && value.includes(LEGACY_MARKER);
 }
 
-/** The bucket path inside one of our URLs, or null if it is not one. */
+/** The path inside one of our URLs, or null if it is not one. */
 export function pathFromUrl(value: string) {
+  if (value.startsWith(PUBLIC_PREFIX)) {
+    const path = value.slice(PUBLIC_PREFIX.length);
+    return path ? decodeURIComponent(path.split("?")[0]) : null;
+  }
   if (!isUploadedUrl(value)) return null;
-  const marker = `/storage/v1/object/public/${BUCKET}/`;
-  const path = value.slice(value.indexOf(marker) + marker.length);
+  const path = value.slice(value.indexOf(LEGACY_MARKER) + LEGACY_MARKER.length);
   return path ? decodeURIComponent(path.split("?")[0]) : null;
 }
 
@@ -269,7 +307,7 @@ export function pathFromUrl(value: string) {
  * left the stored content pointing at a file that had already been removed —
  * a banner that 404s, with nothing in the panel to say why.
  *
- * An orphaned file costs a few megabytes of a bucket. A deleted file that the
+ * An orphaned file costs a few megabytes of disk. A deleted file that the
  * site still references costs a broken page. Keeping both is the wrong trade
  * only if storage is scarce, and it is not.
  */

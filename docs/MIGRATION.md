@@ -113,9 +113,11 @@ MySQL does not allow at all. The generator exits rather than emit one.
 
 ### 2. The API — IN PROGRESS
 
-Four of the six frontend modules that still spoke to Supabase are done. What
-is left is listed at the bottom of this point; `notifications.ts` and
-`deploy.ts` came off it on 2026-12-16.
+Three of the six frontend modules that still spoke to Supabase are done, and
+the three that are left all wait on the same thing — mail. `notifications.ts`,
+`deploy.ts` and `storage.ts` came off on 2026-12-16; `auth.ts`,
+`TeamEditor.tsx` and `admin/reset/page.tsx` need `create-admin` and the
+password-reset mail first.
 
 - [x] `notifications.ts` → `GET /api/notifications`, which assembles the three
       streams server-side. The browser used to run those queries itself, and
@@ -130,6 +132,10 @@ is left is listed at the bottom of this point; `notifications.ts` and
       everybody who can open the panel. The server asks instead, which also
       means the button can finally be told whether it worked — with `no-cors`
       the reply was always refused.
+- [x] `storage.ts` → the three upload endpoints. The unique filename is the
+      server's job now rather than both ends having their own rule for one
+      guarantee, and `canUpload()` is simply true: it used to ask "are there
+      Supabase credentials in this build", and the API is same-origin.
 - [x] `PUT /api/notifications/seen/:stream` now clears that stream's
       dismissals, which the Supabase version did and the endpoint did not. The
       timestamp makes them redundant; without the delete the table grows for
@@ -237,7 +243,29 @@ raw body or as base64 inside the JSON that describes it.
 A job application and its CV go in ONE request. A two-step upload leaves a
 file on the disk every time somebody changes their mind on the last screen,
 and nothing points at it to say so.
-- [ ] Serve them, with the same URLs the pages already use where possible
+- [x] **Serve them** — media at `/uploads/media/...`, straight off the disk by
+      the web server. Not the same URL as before: an upload used to be an
+      absolute address into the Supabase bucket, and is now site-relative. One
+      consequence worth having — the pages no longer need a third party to be
+      up to show an image.
+- [x] **The gallery and the delete button** (2026-12-16) —
+      `GET /api/uploads/media?folder=` and `DELETE /api/uploads/media?path=`,
+      which is what `storage.ts` needed to come off Supabase. The listing is
+      read off the disk rather than out of a table, because the disk is the
+      record and there is no row to fall out of step with it.
+
+      Old Supabase URLs are still recognised. Nothing rewrites them: they are
+      addresses that still resolve, and a migration that rewrote them would be
+      editing content to fix plumbing. They stop resolving when Supabase is
+      switched off, which is the moment to look at them.
+
+      **One limit got smaller.** An upload may be 50 MB; the browser used to
+      allow a video of up to 200 MB through uncompressed. The API reads a body
+      into memory, so 200 MB is more than a Node process on shared hosting
+      should hold at once — and `storage.ts` now says the same number, so an
+      oversized file is refused before somebody spends a minute uploading it
+      rather than after, by a 413. Anything compressed lands around 25 MB and is
+      unaffected.
 
 ### 6. Edge functions → API — PARTLY DONE (2026-12-16)
 - [x] enquiry-email → `api/lib/notify.js`. Odoo and the three emails, same

@@ -25,7 +25,15 @@
  * audit, for an encoding nothing here needs.
  */
 
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { HttpError, json, must } from "../lib/http.js";
@@ -53,7 +61,11 @@ const MEDIA = {
 /** A CV. PDF only: a .doc is a program as much as a document. */
 const CV = { "application/pdf": ".pdf" };
 
-const MEDIA_LIMIT = 50 * 1024 * 1024;
+/* 50 MB, and the browser is told the same number so it can refuse a file
+   before somebody spends a minute uploading it. The body is read into memory
+   here -- `raw` concatenates chunks -- so this is also as much as a Node
+   process on shared hosting should be asked to hold at once. */
+export const MEDIA_LIMIT = 50 * 1024 * 1024;
 const CV_LIMIT = 8 * 1024 * 1024;
 
 /**
@@ -149,6 +161,102 @@ export default {
       url: `/uploads/media/${relative}`,
       bytes: bytes.length,
     });
+  },
+
+  /**
+   * What is already in a folder, newest first.
+   *
+   * The galleries used to show only the manifest of files committed into
+   * public/, so an upload vanished the moment it was made: it was on the page,
+   * and the picker meant to find it again had never heard of it. Anyone
+   * wanting it on a second page had to upload it twice.
+   *
+   * Read off the disk rather than out of a table, because the disk is the
+   * record -- there is no row to fall out of step with it. `created_at` is the
+   * file's mtime, which is near enough: nothing here is ever rewritten in
+   * place.
+   */
+  "GET /api/uploads/media": async (request, response, { env, actor }) => {
+    must(actor === null || canEditContent(actor), "You cannot read the uploads.");
+
+    const root = env.MEDIA_DIR;
+    if (!root) throw new HttpError(500, "MEDIA_DIR is not set.");
+
+    const folder = String(request.query.get("folder") ?? "").replace(/[^a-z0-9-]/gi, "");
+    if (!folder) throw new HttpError(400, "Which folder?");
+
+    const dir = within(root, folder);
+    if (!dir) throw new HttpError(400, "That is not a folder we will read.");
+
+    /* A folder nobody has uploaded into yet is empty, not missing. The
+       galleries ask for every folder they know about, and most of them will
+       not exist on a fresh install. */
+    if (!existsSync(dir)) {
+      json(response, 200, { files: [] });
+      return;
+    }
+
+    const files = [];
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      let info;
+      try {
+        info = statSync(full);
+      } catch {
+        /* Vanished between the listing and the stat. Not worth failing the
+           whole gallery over. */
+        continue;
+      }
+      if (!info.isFile()) continue;
+      /* Only what the site can actually serve. A stray file in the folder is
+         not something to offer an editor as an image. */
+      if (!Object.values(MEDIA).includes(extname(name).toLowerCase())) continue;
+
+      files.push({
+        path: `${folder}/${name}`,
+        url: `/uploads/media/${folder}/${name}`,
+        name,
+        bytes: info.size,
+        uploadedAt: info.mtime.toISOString(),
+      });
+    }
+
+    files.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+
+    /* Asking for more than this is asking for a gallery nobody scrolls. */
+    json(response, 200, { files: files.slice(0, 200) });
+  },
+
+  /**
+   * Delete one upload.
+   *
+   * The path comes from the gallery, which got it from the listing above, and
+   * is still resolved and checked against the root -- a path that arrived over
+   * the wire is not a reason to trust a string.
+   *
+   * A file that is already gone is a success. The button's job is to leave the
+   * editor with no file there, and two people pressing it should not make the
+   * second one an error.
+   */
+  "DELETE /api/uploads/media": async (request, response, { env, actor }) => {
+    must(actor === null || canEditContent(actor), "You cannot delete uploads.");
+
+    const root = env.MEDIA_DIR;
+    if (!root) throw new HttpError(500, "MEDIA_DIR is not set.");
+
+    const path = String(request.query.get("path") ?? "");
+    if (!path) throw new HttpError(400, "Which file?");
+
+    const full = within(root, path);
+    if (!full) throw new HttpError(400, "That is not a path we will delete.");
+
+    if (!existsSync(full) || !statSync(full).isFile()) {
+      json(response, 200, { ok: true, removed: false });
+      return;
+    }
+
+    rmSync(full);
+    json(response, 200, { ok: true, removed: true });
   },
 
   /**
