@@ -172,8 +172,10 @@ MySQL does not allow at all. The generator exits rather than emit one.
       - the JSON columns pass `json_valid()`, including a 502 KB one
       - Telugu and Kannada read back as themselves: ఆరోగ్యం & భద్రత,
         ಆರೋಗ್ಯ ಮತ್ತು ಸುರಕ್ಷತೆ
-- [ ] The 19 files into `UPLOADS_DIR` — needs SSH or the hPanel File Manager;
-      the database connection cannot carry them
+- [x] **The 19 files are on the server** (2026-12-16) — over SSH with a key,
+      into `/home/u457310677/uploads`, mode 700, outside `public_html`. 8
+      media and 11 applications; all 10 CVs an application names were checked
+      present by path.
 
 It reads `supabase-export/`, not Supabase: a file on disk cannot be paused or
 rate-limited halfway, and this runs several times. Every table is emptied
