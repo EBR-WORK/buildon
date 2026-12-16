@@ -207,17 +207,28 @@ Four things the tests found that reading the code would not have:
 - [x] Role checks and the ten guards above
 - [x] `API_SERVICE_TOKEN` for server-to-server calls, signed sessions for people
 
-### 3. Login
-- [ ] Email + password against the imported bcrypt hashes
-- [ ] Sessions (signed cookie, `SIGNING_SECRET`)
-- [ ] Password reset by emailed token
-- [ ] Invite flow, replacing `create-admin`
+### 3. Login — DONE (2026-12-16)
+- [x] Email + password against the imported bcrypt hashes — `api/lib/auth.js`.
+      An existing staff password still works, which was the one thing in this
+      migration that could not have been recovered later.
+- [x] Sessions (signed cookie, `SIGNING_SECRET`). HMAC-SHA256 over a user id
+      and an expiry; no session table, and no way to revoke one token on its
+      own — changing the secret ends every session at once.
+- [x] Password reset by emailed token — see point 6.
+- [x] Invite flow, replacing `create-admin` — there is no invite flow now. The
+      account is made outright, which is what an invitation was standing in for
+      while nothing here could make one. See point 6.
 
-### 4. Permissions
-- [ ] The ten functions re-implemented in the API
-- [ ] Every endpoint checks them; the guards refuse, they do not filter
+### 4. Permissions — DONE (2026-12-16)
+- [x] The ten functions re-implemented in the API — `api/lib/permissions.js`:
+      `isStaff`, `isSuperAdmin`, `canEditContent`, `canManageJobs`,
+      `canSeeAllLeads`, `canAssignLeads`, `leadScope`, `guardOwnedLead`,
+      `guardReassignment`, `guardLastSuperAdmin`.
+- [x] Every endpoint checks them; the guards refuse, they do not filter. The
+      tables of what each role got back, measured against the real database,
+      are under point 2.
 
-### 5. File uploads
+### 5. File uploads — DONE (2026-12-16)
 - [x] **Files exported** (2026-12-07) — `npm run export:storage`, 19 files,
       35.3 MB in `supabase-export/_files/`. Two buckets: `media` (8, public,
       what the admin uploaded through the pickers) and `applications` (11,
