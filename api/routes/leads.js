@@ -569,8 +569,12 @@ export default {
    */
   "GET /api/staff": async (request, response, { env }) => {
     const assignable = request.query.get("assignable") === "true";
+    /* created_at came along for the Team screen, which lists when somebody
+       was added. It is on the staff directory rather than in a second
+       endpoint because it is a column on the same row, and no caller is
+       harmed by a date they do not read. */
     const rows = await all(
-      "select id, email, role, place_id from profiles" +
+      "select id, email, role, place_id, created_at from profiles" +
         (assignable ? " where role in ('sales', 'marketing', 'presales', 'super_admin')" : "") +
         " order by email",
       [],

@@ -9,7 +9,6 @@ import {
 import {
   createAdmin,
   EmailRateLimited,
-  FunctionNotDeployed,
   requestPasswordReset,
 } from "@/lib/cms/auth";
 import { ASSIGNABLE_ROLES, ROLES, type AdminRole } from "@/lib/cms/roles";
@@ -99,14 +98,10 @@ export default function AccessRequests({ onApproved }: { onApproved: () => void 
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, status: "approved" } : r)));
       onApproved();
 
-      /* create-admin invites a brand-new address itself, and that invite IS
-         the set-password link. Sending a reset on top would deliver a second,
-         contradictory email. Only an address that already had a login needs
-         one from here, because an invite cannot be sent to an existing
-         account. */
-      /* create-admin emails the credentials itself for a new account; an
-         address that already had a login gets a reset link from here instead,
-         because its password was not changed. */
+      /* The API emails the credentials itself for a new account, and for a
+         login that existed with no role. An address that was already a working
+         admin gets a reset link from here instead, because its password was
+         deliberately not changed. */
       let emailed = Boolean(made?.emailed);
       let limited = false;
       if (!made?.invited) {
@@ -133,7 +128,7 @@ export default function AccessRequests({ onApproved }: { onApproved: () => void 
           : /* Only when the mail did not go. Shown once and never again, because
                this is the only moment it exists anywhere readable. */
             limited
-              ? "Supabase sends 30 auth emails an hour by default and that is used up. They can press “Forgot your password?” on the sign-in screen themselves, or try again later."
+              ? "A reset link went to that address moments ago, so another was not sent. They can press “Forgot your password?” on the sign-in screen themselves in a minute."
               : made.existing
                 ? "The email could not be sent. They can reset their password from the sign-in screen."
                 : `The email could not be sent. Password: ${made.password} — pass it on now; it cannot be shown again.`,
@@ -142,11 +137,7 @@ export default function AccessRequests({ onApproved }: { onApproved: () => void 
     } catch (e) {
       notify(
         "Could not create the account",
-        e instanceof FunctionNotDeployed
-          ? "The create-admin function is not deployed."
-          : e instanceof Error
-            ? e.message
-            : undefined,
+        e instanceof Error ? e.message : undefined,
         "danger",
       );
     } finally {

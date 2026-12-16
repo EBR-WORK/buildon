@@ -25,7 +25,7 @@
  * one company's login, that is the right trade; for a bank it would not be.
  */
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 
 /** Fourteen days. Long enough not to annoy, short enough to matter. */
@@ -107,6 +107,47 @@ export const hashPassword = (password) => bcrypt.hash(String(password), 10);
 
 /** A one-off token for a password reset link or an invite. */
 export const randomToken = () => randomBytes(32).toString("base64url");
+
+/**
+ * What goes in the database instead of the token.
+ *
+ * Plain SHA-256, no salt and no work factor, and that is correct here rather
+ * than lazy: a 32-byte random token has nothing to guess, so the slowness that
+ * protects a PASSWORD protects nothing at all. What this buys is that the
+ * stored row cannot be used -- a copy of the table, or a backup on somebody's
+ * laptop, holds hashes of links rather than working links.
+ *
+ * Hex, not base64url, because the column is CHAR(64) and a fixed width is the
+ * thing an index likes.
+ */
+export const hashToken = (token) =>
+  createHash("sha256").update(String(token)).digest("hex");
+
+/**
+ * How long a reset link is good for.
+ *
+ * One hour, which is what Supabase's links were, and what the reset page has
+ * been telling people for months: "reset links are good for one hour". The
+ * number is here and the sentence is there, so this is the one that has to
+ * move if it ever changes.
+ */
+export const RESET_MINUTES = 60;
+
+/**
+ * And how long before the same address may ask again.
+ *
+ * Nothing authenticates the forgot-password form -- it cannot, the person has
+ * lost their way in -- so it is the one endpoint on this API that sends mail
+ * for a stranger. Supabase capped it per project, 30 an hour across every
+ * address, which is why approving a new admin could exhaust the reset mail for
+ * everybody else. Per address is the fairer shape: whoever is pressing the
+ * button is the only person it slows down.
+ *
+ * A minute, not an hour. The person pressing it twice is usually pressing it
+ * because nothing arrived, and punishing that for an hour is how a reset turns
+ * into a phone call.
+ */
+export const RESET_COOLDOWN_SECONDS = 60;
 
 /**
  * The cookie, with the flags that make it worth having.

@@ -69,6 +69,26 @@ If a `CREATE TABLE` fails, do not patch the SQL by hand. The file is generated
 — fix `scripts/mysql-schema.mjs` and run `npm run mysql:schema -- -w` again,
 so the next person to regenerate it does not reintroduce what you fixed.
 
+**On a database that already has these tables, the import changes nothing.**
+Every statement is `CREATE TABLE IF NOT EXISTS`, which cannot add a COLUMN to
+a table that is already there — it succeeds and does nothing, which is the
+quietest kind of no-op. The password reset added three to `users` on
+2026-12-16 (`reset_token`, `reset_expires`, `reset_sent_at`), so a database
+filled before that date needs them put on by hand:
+
+```sql
+ALTER TABLE users
+  ADD COLUMN reset_token   CHAR(64)    NULL,
+  ADD COLUMN reset_expires DATETIME(6) NULL,
+  ADD COLUMN reset_sent_at DATETIME(6) NULL,
+  ADD KEY users_reset_token (reset_token);
+```
+
+Without them, signing in still works — the login reads none of them — and
+Forgot password answers 500. The first query it runs names `reset_sent_at`, so
+the API log says `ER_BAD_FIELD_ERROR` and the column, which is the one error
+message in this whole area that tells you exactly what to do.
+
 ---
 
 ## 2. The Node app
@@ -139,12 +159,23 @@ API_SERVICE_TOKEN=
 
 # --- mail -----------------------------------------------------------------
 # Replaces the send-email and enquiry-email edge functions.
-MAIL_HOST=
-MAIL_PORT=587
-MAIL_USER=
-MAIL_PASS=
-MAIL_FROM="Buildon Plasters <noreply@buildon.co.in>"
+#
+# NOT SMTP. This block used to name a host, a port and a password, which was
+# written before the code was: nothing sends over SMTP. Everything goes through
+# the company Apps Script web app, exactly as the edge functions did, and the
+# first two values are the ones already sitting in Supabase -> Edge Functions
+# -> Secrets. Copy them across rather than inventing new ones.
+MAIL_WEBAPP_URL=
+MAIL_WEBAPP_SECRET=
+
+# Who hears about an application. Applications are silent while this is unset,
+# deliberately and with a line in the log saying so.
 MAIL_TO=
+
+# What the links inside those emails point at -- the assignment mail, the
+# credentials mail and the reset link all build on it. Defaults to
+# https://buildon.co.in, which is right in production and wrong while testing.
+PANEL_URL=
 
 # --- odoo -----------------------------------------------------------------
 # Where an enquiry becomes a CRM lead. Was a database trigger; now the API

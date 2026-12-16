@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { clearCookieHeader, cookieHeader, issue, verifyPassword } from "./lib/auth.js";
 import { close, one, settings } from "./lib/db.js";
 import { actorFor, body, handle, HttpError, json, mustBeStaff, router } from "./lib/http.js";
+import accounts from "./routes/account.js";
 import content from "./routes/content.js";
 import leads from "./routes/leads.js";
 import panel from "./routes/panel.js";
@@ -91,6 +92,7 @@ const routes = {
   "GET /api/auth/me": async (request, response, { actor }) => {
     json(response, 200, { user: actor ?? null });
   },
+  ...accounts,
   ...content,
   ...leads,
   ...panel,
@@ -123,6 +125,13 @@ const PUBLIC = new Set([
   /* Asking for an account. The person has no account yet, which is the
      point, and the row grants nothing until a super admin decides. */
   "POST /api/public/access-requests",
+  /* Forgetting a password is the one thing that cannot require being signed
+     in. All three are written to tell a stranger nothing: the first answers
+     identically for an address that exists and one that does not, and the
+     other two hold a token that is 32 random bytes and good for an hour. */
+  "POST /api/auth/forgot",
+  "POST /api/auth/reset/check",
+  "POST /api/auth/reset",
   /* The CV link in HR's email carries its own signature and checks it, so it
      cannot require a session — the whole point is that it opens from an
      inbox. Without a valid token the handler still demands canManageJobs. */

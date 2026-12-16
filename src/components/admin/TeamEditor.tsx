@@ -8,12 +8,18 @@ import {
   createAdmin,
   describeRole,
   EmailRateLimited,
-  FunctionNotDeployed,
   requestPasswordReset,
   type AdminRole,
 } from "@/lib/cms/auth";
 import { ASSIGNABLE_ROLES, ROLES } from "@/lib/cms/roles";
-import { supabase } from "@/lib/cms/supabase";
+import {
+  cancelInvite as cancelInviteFor,
+  loadTeam,
+  removePerson,
+  setRole,
+  type Invite,
+  type Person,
+} from "@/lib/cms/team";
 import { PlusIcon, TrashIcon } from "@/components/icons";
 import { useAdmin } from "./AuthGate";
 import AccessRequests from "./AccessRequests";
@@ -27,19 +33,13 @@ import { useToast } from "./Toast";
  * — the policies in 0002_admins.sql gate every table this screen touches. The
  * check below decides what to render, not what is permitted.
  *
- * Adding somebody is an invitation, not an account. Creating a user needs the
- * secret key, which cannot be in a browser, so the super admin adds an address
- * to the allowlist, and the trigger grants the role the moment an account
- * with that address is created — in the panel, or by hand in the Supabase
- * dashboard. The login screen offers no sign-up: this project has email
- * confirmation on with no SMTP, so a self-service sign-up could never
- * complete.
- * The panel says so plainly, because an invite that looks like it sent an email
- * would leave the new admin waiting for one.
+ * Adding somebody used to be an invitation rather than an account, because
+ * creating a user needed the secret key and a browser cannot hold one: the
+ * super admin put an address on an allowlist and a trigger granted the role if
+ * somebody later signed up with it. The account is simply made now, by the
+ * API, and the invitations that remain are the ones that were outstanding when
+ * that changed — listed and cancellable, never added to.
  */
-
-type Person = { id: string; email: string; role: AdminRole; created_at: string };
-type Invite = { email: string; role: AdminRole; created_at: string };
 
 export default function TeamEditor() {
   const { profile } = useAdmin();
@@ -74,32 +74,13 @@ export default function TeamEditor() {
   >(null);
   /* Set when the Edge Function is missing, so the screen can explain rather
      than repeat a failure the super admin cannot act on. */
-  const [needsFunction, setNeedsFunction] = useState(false);
 
   /* Fetching and applying are separate so the effect below never calls a state
      setter synchronously, and so an unmount mid-flight cannot write to a gone
      component. */
-  const fetchTeam = useCallback(async () => {
-    if (!supabase) return null;
-
-    const [peopleResult, inviteResult] = await Promise.all([
-      supabase.from("profiles").select("id, email, role, created_at").order("email"),
-      supabase
-        .from("admin_invites")
-        .select("email, role, created_at")
-        .is("accepted_at", null)
-        .order("email"),
-    ]);
-
-    return {
-      people: (peopleResult.data ?? []) as Person[],
-      invites: (inviteResult.data ?? []) as Invite[],
-      error: peopleResult.error?.message ?? "",
-    };
-  }, []);
+  const fetchTeam = useCallback(() => loadTeam(), []);
 
   const apply = useCallback((result: Awaited<ReturnType<typeof fetchTeam>>) => {
-    if (!result) return;
     setPeople(result.people);
     setInvites(result.invites);
     setError(result.error);
@@ -168,9 +149,9 @@ export default function TeamEditor() {
   /**
    * Make the account outright.
    *
-   * The password comes back once, from the Edge Function, and is shown until
-   * dismissed. Nothing stores it — not this component, not the database, not
-   * Supabase in readable form — so a super admin who navigates away has to
+   * The password comes back once, from the API, and is shown until dismissed.
+   * Nothing stores it — not this component, and not the database, which holds
+   * only a bcrypt hash of it — so a super admin who navigates away has to
    * issue a new one.
    */
   async function create(event: React.FormEvent) {
@@ -182,14 +163,10 @@ export default function TeamEditor() {
     try {
       const result = await createAdmin(email, newRole);
 
-      /* create-admin invites a brand-new address itself, and that invite IS
-         the set-password link. Sending a reset on top would deliver a second,
-         contradictory email. Only an address that already had a login needs
-         one from here, because an invite cannot be sent to an existing
-         account. */
-      /* create-admin emails the credentials itself when it makes a new
-         account. Only an address that already had a login needs a reset link
-         from here — for that one, nothing was sent and nothing was changed. */
+      /* The API emails the credentials itself when it makes an account, or
+         adopts a login that had no role. Only an address that was ALREADY a
+         working admin needs a reset link from here — for that one its password
+         was deliberately left alone, so there is nothing to tell them. */
       let emailed = Boolean(result.emailed);
       let limited = false;
       if (!result.invited) {
@@ -211,19 +188,9 @@ export default function TeamEditor() {
       });
       setNewEmail("");
       setNewRole("content_editor");
-      setNeedsFunction(false);
       await load();
     } catch (error) {
-      if (error instanceof FunctionNotDeployed) {
-        setNeedsFunction(true);
-        notify(
-          "Cannot create accounts yet",
-          "The create-admin function is not deployed. Invite instead, or deploy it.",
-          "danger",
-        );
-      } else {
-        notify("Could not create the account", (error as Error).message, "danger");
-      }
+      notify("Could not create the account", (error as Error).message, "danger");
     } finally {
       setBusy(false);
     }
@@ -233,17 +200,13 @@ export default function TeamEditor() {
      to sit behind, and 0011_access_requests.sql for what replaced it. */
 
   async function changeRole(person: Person, role: AdminRole) {
-    if (!supabase) return;
-
-    const { error: roleError } = await supabase
-      .from("profiles")
-      .update({ role })
-      .eq("id", person.id);
-
-    if (roleError) {
-      /* The guard trigger refuses to demote the last super admin, and says so
-         in the message — worth surfacing verbatim rather than flattening. */
-      notify("Could not change the role", roleError.message, "danger");
+    try {
+      await setRole(person.id, role);
+    } catch (error) {
+      /* The API refuses to demote the last super admin and says so in the
+         message — worth surfacing verbatim rather than flattening. It was a
+         trigger that said it before; the sentence is the same either way. */
+      notify("Could not change the role", (error as Error).message, "danger");
       return;
     }
 
@@ -252,21 +215,24 @@ export default function TeamEditor() {
   }
 
   async function remove(person: Person) {
-    if (!supabase) return;
-
     const self = person.id === profile?.id;
     const ok = await confirm({
       title: `Remove ${person.email}?`,
+      /* The second sentence changed because the behaviour did. The Supabase
+         path deleted the role and left the login, and said so — "delete it in
+         Supabase if it should not" — which almost nobody did. The API removes
+         both, so the warning is now about what actually happens. */
       body: self
         ? "This is your own account. You will lose access to this panel immediately."
-        : "They lose access to the panel at once. Their login still exists — delete it in Supabase if it should not.",
+        : "They lose access at once, and their login is deleted with it. To give it back you would create the account again.",
       confirmLabel: "Remove",
     });
     if (!ok) return;
 
-    const { error: removeError } = await supabase.from("profiles").delete().eq("id", person.id);
-    if (removeError) {
-      notify("Could not remove", removeError.message, "danger");
+    try {
+      await removePerson(person.id);
+    } catch (error) {
+      notify("Could not remove", (error as Error).message, "danger");
       return;
     }
 
@@ -275,7 +241,6 @@ export default function TeamEditor() {
   }
 
   async function cancelInvite(email: string) {
-    if (!supabase) return;
     const ok = await confirm({
       title: `Cancel the invite for ${email}?`,
       body: "An account created for that address later would have no access.",
@@ -283,7 +248,7 @@ export default function TeamEditor() {
     });
     if (!ok) return;
 
-    await supabase.from("admin_invites").delete().eq("email", email);
+    await cancelInviteFor(email);
     await load();
     notify("Invite cancelled", `${email} is no longer on the allowlist.`);
   }
@@ -473,25 +438,12 @@ export default function TeamEditor() {
             </div>
           )}
 
-          {needsFunction && (
-            <div className="mt-5 rounded-2xl border border-signal-200 bg-signal-50 p-5">
-              <p className="text-[15px] font-semibold text-ink-900">
-                Accounts cannot be created yet
-              </p>
-              <p className="mt-1 text-sm leading-relaxed text-ink-500">
-                Making a login needs the service role key, which cannot live in a
-                browser, so it happens in a Supabase Edge Function that has not been
-                deployed. Until it is, use{" "}
-                <strong className="font-semibold text-ink-900">Invite instead</strong>.
-              </p>
-              <p className="mt-3 text-sm text-ink-500">
-                To deploy it:{" "}
-                <code className="text-ink-900">
-                  npx supabase functions deploy create-admin
-                </code>
-              </p>
-            </div>
-          )}
+          {/* The "accounts cannot be created yet" notice stood here, with the
+              command to deploy the Edge Function that made them. There is
+              nothing left to deploy: the endpoint ships with the API that
+              answers everything else on this screen, so the state it described
+              can no longer happen. A failure now is an ordinary failure and
+              arrives as a toast with the reason in it. */}
         </section>
 
         {/* -------------------------------------------------------- people */}

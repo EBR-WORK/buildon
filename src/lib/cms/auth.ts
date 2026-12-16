@@ -12,16 +12,6 @@
  */
 
 import { api, ApiError, isUnauthorized } from "./api";
-/**
- * Still here, and only for the four things that need email.
- *
- * Signing in, signing out and reading the session now go through our API.
- * Password resets, setting a new password, inviting an admin and signing up
- * all send mail, and the mail path is the next piece of the migration — so
- * they keep using Supabase until it exists. Leaving them pointed at a server
- * that works beats pointing them at one that does not yet.
- */
-import { supabase } from "./supabase";
 import { can, describeRole, type AdminRole, type Capability } from "./roles";
 
 export type { AdminRole };
@@ -92,63 +82,88 @@ export async function signIn(email: string, password: string) {
 
 export class EmailRateLimited extends Error {}
 
-/** Where the link in the email lands. Must be allow-listed in Supabase. */
+/** Where the link in the email lands. */
 export const RESET_PATH = "/admin/reset";
 
 /**
  * Email a reset link.
  *
- * Resolves the same way whether or not the address has an account. Supabase
- * does not say either, and nor should this: a form that answers "no such user"
+ * Resolves the same way whether or not the address has an account. The API
+ * answers identically for both, deliberately: a form that says "no such user"
  * is a way to find out who the admins are, one guess at a time.
  *
- * The mail itself is sent by Supabase, through whatever SMTP the project has
- * configured. Nothing here touches a mail server — this site has no backend
- * to put one in.
+ * WHAT THROTTLING MEANS NOW
+ *
+ * It throws EmailRateLimited when the API says it declined to send, and the API
+ * only says so to a caller who is already signed in as staff — the Team and
+ * Access Requests screens. From the public sign-in form nothing comes back at
+ * all, because "that address asked recently" would say the address exists.
+ *
+ * The limit itself changed shape with the move. Supabase capped auth mail per
+ * PROJECT, thirty an hour across every address, which is why approving one new
+ * admin could use up everybody else's password reset. This caps per address,
+ * for a minute, so the only person a burst of presses slows down is the person
+ * pressing.
  */
 export async function requestPasswordReset(email: string) {
-  if (!supabase) throw new Error("The database is not configured.");
+  const reply = await api<{ ok: true; sent?: boolean; throttled?: boolean; why?: string }>(
+    "/api/auth/forgot",
+    { body: { email: email.trim().toLowerCase() } },
+  );
 
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: `${window.location.origin}${RESET_PATH}`,
-  });
+  /* Absent for a caller the API tells nothing, which is the public form. No
+     answer is the right answer there. */
+  if (reply.sent === undefined) return;
 
-  /* Rate limiting is the one failure worth repeating back: the person is
-     pressing the button again because nothing arrived, and "try later" is the
-     only thing that explains the silence. Everything else stays quiet, for the
-     reason above. */
-  /* The project-wide cap on auth emails, 30 an hour by default. Worth saying
-     out loud and distinguishing from a failure: nothing is wrong, the account
-     is fine, and the same email sends on its own later. Raised under
-     Authentication -> Rate Limits. */
-  if (error && (error.status === 429 || /rate|limit|too many/i.test(error.message))) {
+  if (reply.throttled) {
     throw new EmailRateLimited(
-      "Supabase is rate-limiting auth emails (30 an hour by default). Wait, or raise it under Authentication → Rate Limits.",
+      reply.why ?? "A link was sent moments ago. Wait a minute and ask again.",
     );
+  }
+  if (!reply.sent) throw new Error(reply.why ?? "The email could not be sent.");
+}
+
+/**
+ * Is this reset link still good?
+ *
+ * Asked on load, so the page can say a link has expired before somebody types
+ * a new password into it twice. Supabase's flow did the same thing by turning
+ * the token into a session up front; the token is ours now and nothing is spent
+ * by looking.
+ */
+export async function checkResetToken(token: string) {
+  try {
+    const { valid } = await api<{ valid: boolean }>("/api/auth/reset/check", {
+      body: { token },
+    });
+    return valid;
+  } catch {
+    /* The API being unreachable is not an expired link, but there is only one
+       thing this page can do about either, and claiming the link is fine would
+       send somebody through the form to find out otherwise. */
+    return false;
   }
 }
 
 /**
- * Set a new password for whoever the current session belongs to.
+ * Spend the link and set the password.
  *
- * Called from the reset page, where that session came from the emailed link.
- * It is also what a signed-in admin changing their own password would use.
+ * Takes the token now. It used to take only a password, because the token had
+ * already become a Supabase session by the time this was called and the client
+ * carried it invisibly. Nothing is invisible here: the page reads the token out
+ * of the URL and hands it over, and the API clears it in the same statement
+ * that accepts it.
+ *
+ * Signs them in, as before — the page says "You are signed in with it already",
+ * and the session cookie comes back on this response.
  */
-export async function setNewPassword(password: string) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { error } = await supabase.auth.updateUser({ password });
-
-  if (!error) return;
-
-  if (/session|jwt|expired|not authenticated/i.test(error.message)) {
-    throw new Error(
-      "That link has expired. Ask for a new one — reset links are good for one hour.",
-    );
+export async function setNewPassword(token: string, password: string) {
+  try {
+    await api("/api/auth/reset", { body: { token, password } });
+  } catch (error) {
+    if (error instanceof ApiError) throw new Error(error.message);
+    throw error;
   }
-  /* Supabase enforces the project's own minimum, which the form checks first;
-     this catches a stricter policy set in the dashboard later. */
-  throw new Error(error.message);
 }
 
 export async function signOut() {
@@ -159,17 +174,16 @@ export async function signOut() {
 /**
  * Create an account for someone, as a super admin.
  *
- * The work happens in the `create-admin` Edge Function, because making a user
- * needs the service role key and that key can never be in a browser. The
- * function re-checks the caller's role against the database rather than
- * trusting anything sent from here — this call being reachable is not what
- * authorises it.
+ * This was the create-admin Edge Function, reached by hand with fetch and the
+ * caller's JWT, because making a user needed the service role key and a static
+ * site has nowhere to keep one. The API is that server now, so this is an
+ * ordinary call like every other.
  *
- * Throws NotDeployed when the function is not there, so the Team screen can
- * say what to do instead of showing a network error.
+ * FunctionNotDeployed went with it. "The function is not deployed" was a real
+ * state with a real fix — deploy it — and there is nothing left to deploy: the
+ * endpoint ships with the API that answers every other request on this screen.
+ * A failure here is a failure, and says so.
  */
-export class FunctionNotDeployed extends Error {}
-
 export async function createAdmin(
   email: string,
   role: AdminRole,
@@ -177,93 +191,18 @@ export async function createAdmin(
   email: string;
   role: AdminRole;
   password: string;
-  /** The login was already there; this gave it a role rather than making it. */
+  /** The login was already there, with a role; this changed the role and
+      nothing else, so the password below is not theirs. */
   existing?: boolean;
-  /** True when create-admin already emailed the person — the panel must not
-      send a second message on top. */
+  /** True when the API already emailed the person — the panel must not send a
+      second message on top. */
   invited?: boolean;
   /** True when that email carried the credentials rather than a reset link. */
   emailed?: boolean;
+  /** Why it did not, when it did not. Empty otherwise. */
+  mailError?: string;
 }> {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
-  if (!token) throw new Error("Your session has expired. Sign in again.");
-
-  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  let response: Response;
-
-  try {
-    response = await fetch(`${base}/functions/v1/create-admin`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ email: email.trim().toLowerCase(), role }),
-    });
-  } catch {
-    /* A network-level failure here is almost always the function not existing
-       yet, since the project itself has just answered other requests. */
-    throw new FunctionNotDeployed("The create-admin function is not deployed.");
-  }
-
-  if (response.status === 404) {
-    throw new FunctionNotDeployed("The create-admin function is not deployed.");
-  }
-
-  const payload = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    throw new Error(payload.error ?? `The account could not be created (${response.status}).`);
-  }
-
-  return payload as {
-    email: string;
-    role: AdminRole;
-    password: string;
-    existing?: boolean;
-    invited?: boolean;
-    emailed?: boolean;
-  };
-}
-
-/**
- * Create your own account, from an invitation.
- *
- * Open sign-up is not a hole here, and closing it is not an option: creating a
- * user needs the service role key, so an invited teammate has no other way to
- * exist. What protects the panel is the allowlist — the trigger in
- * 0002_admins.sql grants a role only to an invited address, and anyone else
- * ends up signed in with no profile and no permission to write anything.
- *
- * Returns whether a session came back. It does not when the project still has
- * email confirmation switched on, and the caller has to say so rather than
- * dropping the person on a login form that will reject them.
- */
-export async function signUp(
-  email: string,
-  password: string,
-): Promise<{ needsConfirmation: boolean }> {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data, error } = await supabase.auth.signUp({
-    email: email.trim().toLowerCase(),
-    password,
+  return api("/api/staff", {
+    body: { email: email.trim().toLowerCase(), role },
   });
-
-  if (error) {
-    if (/already registered|already exists/i.test(error.message)) {
-      throw new Error("An account already exists for that address. Sign in instead.");
-    }
-    if (/invalid/i.test(error.message) && /email/i.test(error.message)) {
-      /* Supabase refuses addresses at domains that cannot receive mail, which
-         includes example.com and anything that does not resolve. */
-      throw new Error("Supabase will not accept that address. Use a real work email.");
-    }
-    throw new Error(error.message);
-  }
-
-  return { needsConfirmation: !data.session };
 }

@@ -327,6 +327,75 @@ export function composeAssignment(note, env) {
   };
 }
 
+/**
+ * The mail that hands somebody their account.
+ *
+ * Carried over word for word from the create-admin Edge Function, including
+ * the trade it makes: this says the PASSWORD, in plain text, into an inbox
+ * where it will stay and where it travels with every forward of the message.
+ * A set-password link would be safer.
+ *
+ * It stays a password because the link was tried there and taken back out.
+ * That function's own note says why, and it is still true: "a link that
+ * expires in an hour has repeatedly been the thing that stops a new person
+ * getting in at all". The mail says to change it, and Forgot password is how.
+ */
+export function composeCredentials(to, password, role, env) {
+  const panel = (env.PANEL_URL || "https://buildon.co.in").replace(/\/$/, "");
+
+  return {
+    subject: "Your Buildon admin account",
+    text: [
+      "You have been given access to the Buildon admin panel.",
+      "",
+      `  Sign in at:  ${panel}/admin`,
+      `  Username:    ${ascii(to)}`,
+      `  Password:    ${password}`,
+      `  Role:        ${ascii(role)}`,
+      "",
+      "Please change this password after signing in: use Forgot password on",
+      "the sign-in screen and choose your own.",
+      "",
+      "If you were not expecting this, tell whoever manages the website.",
+    ].join("\n"),
+  };
+}
+
+/**
+ * The reset link.
+ *
+ * Supabase wrote this one, from a template in its dashboard, and it is the
+ * piece of the old auth nobody here had ever read. Two things it did are worth
+ * keeping: it never reveals whether the address has an account -- the mail
+ * simply does not arrive if it does not -- and it states the hour, so a link
+ * found in an inbox the next morning explains itself.
+ *
+ * The token rides in the query string rather than the fragment. A fragment
+ * never reaches a server, which was exactly the point for Supabase, whose
+ * token was spent by the browser; ours is spent by the API and has to get
+ * there. What that costs is one line in an access log, and the row is cleared
+ * in the same statement that reads it -- so the logged copy is already dead
+ * before anybody could go looking for it.
+ */
+export function composeReset(token, minutes, env) {
+  const panel = (env.PANEL_URL || "https://buildon.co.in").replace(/\/$/, "");
+
+  return {
+    subject: "Reset your Buildon admin password",
+    text: [
+      "Somebody asked to reset the password for this address on the Buildon",
+      "admin panel. If it was you, choose a new one here:",
+      "",
+      `  ${panel}/admin/reset?token=${token}`,
+      "",
+      `The link works once and expires in ${minutes === 60 ? "an hour" : `${minutes} minutes`}.`,
+      "",
+      "If it was not you, nothing has happened and you can ignore this -- your",
+      "current password still works.",
+    ].join("\n"),
+  };
+}
+
 /* ---------------------------------------------------------------- later */
 
 /**

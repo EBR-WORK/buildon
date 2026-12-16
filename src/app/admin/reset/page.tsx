@@ -2,31 +2,44 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { setNewPassword } from "@/lib/cms/auth";
-import { isSupabaseConfigured, supabase } from "@/lib/cms/supabase";
+import { useEffect, useRef, useState } from "react";
+import { checkResetToken, setNewPassword } from "@/lib/cms/auth";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 
 /**
  * Where the emailed reset link lands.
  *
- * Supabase puts the recovery token in the URL fragment and the client picks it
- * up on load, which gives this page a short-lived session for one job: setting
- * a password. That is why it sits outside AuthGate — the person arriving here
- * is, by definition, someone the gate would turn away.
+ * It sits outside AuthGate, and has to: the person arriving here is, by
+ * definition, somebody the gate would turn away.
  *
  * Four states, because three of them are failures a visitor can actually reach:
  * arriving with no token at all (a bookmarked URL), arriving with an expired
  * one (links last an hour), and the link being used twice.
+ *
+ * WHAT THE TOKEN IS NOW
+ *
+ * A query parameter our own API issued, checked by asking it, and spent by
+ * handing it back with the new password. Supabase put a recovery token in the
+ * URL and its client turned that into a short-lived session, which is why this
+ * page used to listen for an auth event and then call updateUser with no token
+ * in sight. There is no session here until the password is actually set, and
+ * the one that comes back is an ordinary sign-in.
+ *
+ * What is kept from that version is the thing it learned the hard way, below:
+ * the token is spent by a BUTTON PRESS and never by the link being opened.
  */
 
-/** Supabase's own default floor. The dashboard can raise it; it cannot go under. */
+/** The floor the API enforces too. Both have to move together. */
 const MIN_LENGTH = 6;
 
 type Stage = "checking" | "ready" | "no-token" | "done";
 
 export default function ResetPasswordPage() {
   const [stage, setStage] = useState<Stage>("checking");
+  /* A ref, not state: nothing on screen depends on the token, and setting
+     state in the effect below would mean a second render to carry a value
+     that was already known. */
+  const token = useRef("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [show, setShow] = useState(false);
@@ -34,68 +47,53 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState("");
 
   /**
-   * Wait for the client to turn the link into a session.
+   * Read the token out of the address, and ask whether it is still good.
    *
-   * detectSessionInUrl does the work, but it is asynchronous and there is no
-   * promise to await — so this listens for the event it fires, and also asks
-   * once directly for the case where the session was already established
-   * before this component mounted.
+   * The parameters are stripped from the address bar first. A recovery token
+   * left in a URL is a password reset sitting in browser history, and in the
+   * referrer of anything this page goes on to load.
+   *
+   * It is then held aside and spent only when the form is submitted. That
+   * order is deliberate and was paid for: mail scanners open every link in a
+   * message before a person sees it, and when the link was Supabase's own
+   * verify endpoint, that fetch spent the token and the real click landed on
+   * "invalid or has expired" — within seconds of the mail arriving, with
+   * nothing actually expired. A scanner does not run this code, and the check
+   * below consumes nothing, so the one use belongs to whoever pressed the
+   * button.
+   *
+   * Both answers arrive through the same promise, including "there was no
+   * token at all". Deciding that one in the effect body would be a setState
+   * during render, and the branches are easier to trust when they are the
+   * same shape — the cost is one tick of "Checking your link…" for a
+   * bookmarked URL, which is less than the grace period this used to need.
    */
   useEffect(() => {
-    if (!supabase) return;
     let alive = true;
 
-    const settle = (hasSession: boolean) => {
-      if (!alive) return;
-      setStage(hasSession ? "ready" : "no-token");
-    };
+    /* What we already hold first, the address bar second.
 
-    /* The token arrives as a query parameter and is spent HERE, from the
-       browser, rather than by the link being fetched.
-    
-       Mail scanners open every link in a message before a person sees it. When
-       the link was Supabase's own verify endpoint, that fetch spent the token
-       and the real click landed on "invalid or has expired" — within seconds
-       of the mail arriving, with nothing actually expired. A scanner does not
-       run this code, so the one use belongs to whoever pressed the link.
-    
-       The parameters are then stripped from the address bar: a recovery token
-       left in a URL is a password reset sitting in browser history. */
-    const params = new URLSearchParams(window.location.search);
-    const tokenHash = params.get("token_hash");
-    const type = params.get("type");
+       React mounts an effect, tears it down and mounts it again in
+       development, and by the second pass the first has already taken the
+       token OUT of the address bar — so reading the URL again finds nothing
+       and the page says the link has expired while holding a perfectly good
+       one. Measured, not reasoned about: it did exactly that, on a link that
+       had just been mailed.
 
-    if (tokenHash && type) {
-      window.history.replaceState({}, "", window.location.pathname);
+       Asking the ref first makes the two passes agree, and costs a second
+       check of the same token in development and none in production. */
+    const found =
+      token.current || new URLSearchParams(window.location.search).get("token") || "";
+    if (found) window.history.replaceState({}, "", window.location.pathname);
+    token.current = found;
 
-      supabase.auth
-        .verifyOtp({
-          token_hash: tokenHash,
-          type: type as "recovery" | "invite" | "magiclink" | "email_change",
-        })
-        .then(({ data, error: failed }) => settle(!failed && Boolean(data.session)));
-
-      return () => {
-        alive = false;
-      };
-    }
-
-    const subscription = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY" || session) settle(true);
+    const verdict = found ? checkResetToken(found) : Promise.resolve(false);
+    verdict.then((valid) => {
+      if (alive) setStage(valid ? "ready" : "no-token");
     });
-
-    /* A grace period, not an immediate verdict: asking the moment this mounts
-       can beat the client's own parsing of the fragment, and telling someone
-       their link is invalid while it is still being read would be the worst
-       possible first impression of this page. */
-    const timer = window.setTimeout(() => {
-      supabase!.auth.getSession().then(({ data }) => settle(Boolean(data.session)));
-    }, 1200);
 
     return () => {
       alive = false;
-      window.clearTimeout(timer);
-      subscription.data.subscription.unsubscribe();
     };
   }, []);
 
@@ -117,7 +115,7 @@ export default function ResetPasswordPage() {
     setError("");
 
     try {
-      await setNewPassword(password);
+      await setNewPassword(token.current, password);
       setStage("done");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
@@ -143,16 +141,12 @@ export default function ResetPasswordPage() {
         </Link>
 
         <div className="rounded-2xl border border-line bg-white p-6 shadow-card sm:p-8">
-          {!isSupabaseConfigured ? (
-            <>
-              <h1 className="font-display text-xl font-semibold sm:text-2xl">
-                The database is not configured
-              </h1>
-              <p className="mt-3 text-[15px] leading-relaxed text-ink-500">
-                This page cannot do anything without it.
-              </p>
-            </>
-          ) : stage === "checking" ? (
+          {/* The "database not configured" branch that stood here is gone with
+              the client it asked about. There is nothing this page can check
+              before it starts: whether the API answers is what asking it about
+              the token finds out, and a link it cannot verify is told apart
+              from a bad one by nothing the person could act on differently. */}
+          {stage === "checking" ? (
             <>
               <h1 className="font-display text-xl font-semibold sm:text-2xl">
                 Checking your link…

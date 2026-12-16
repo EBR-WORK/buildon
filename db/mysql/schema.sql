@@ -23,6 +23,20 @@ SET time_zone = '+00:00';
 -- No email verification columns and no provider columns: nothing here
 -- signs in any way but email and password, and a column that is always
 -- the same value is a question nobody has to answer twice.
+--
+-- The three reset_ columns have no counterpart in Supabase, which held
+-- recovery tokens inside auth and never showed them to us. A password
+-- reset needs somewhere to remember one request, so it is here.
+--
+-- reset_token is a SHA-256 of the token, not the token. Anyone who can
+-- read this table can read every password hash in it, so that is not the
+-- threat; what it stops is a leaked BACKUP handing over live reset links,
+-- which would let somebody take an account over rather than only try to.
+--
+-- reset_sent_at exists to be compared against, not to be read: it is the
+-- whole of the rate limit on a form anybody can submit. Supabase capped
+-- auth mail per project, 30 an hour; this caps per address instead, so
+-- one person pressing a button cannot use up everybody else's reset.
 
 CREATE TABLE IF NOT EXISTS `users` (
   `id`                 CHAR(36)     NOT NULL,
@@ -30,8 +44,12 @@ CREATE TABLE IF NOT EXISTS `users` (
   `encrypted_password` CHAR(60)         NULL,
   `created_at`         DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `last_sign_in_at`    DATETIME(6)      NULL,
+  `reset_token`        CHAR(64)         NULL,
+  `reset_expires`      DATETIME(6)      NULL,
+  `reset_sent_at`      DATETIME(6)      NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `users_email` (`email`)
+  UNIQUE KEY `users_email` (`email`),
+  KEY `users_reset_token` (`reset_token`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------- access_requests

@@ -111,13 +111,13 @@ Two things MySQL would have refused, found and fixed while generating:
 identifier is backticked now — and five TEXT columns carrying a default, which
 MySQL does not allow at all. The generator exits rather than emit one.
 
-### 2. The API — IN PROGRESS
+### 2. The API — DONE (2026-12-16)
 
-Three of the six frontend modules that still spoke to Supabase are done, and
-the three that are left all wait on the same thing — mail. `notifications.ts`,
-`deploy.ts` and `storage.ts` came off on 2026-12-16; `auth.ts`,
-`TeamEditor.tsx` and `admin/reset/page.tsx` need `create-admin` and the
-password-reset mail first.
+**Nothing in `src/` imports the Supabase client any more.** All six modules are
+off it: `notifications.ts`, `deploy.ts` and `storage.ts` first, then `auth.ts`,
+`TeamEditor.tsx` and `admin/reset/page.tsx` with the account endpoints below.
+`src/lib/cms/supabase.ts` is still in the tree and is now imported by nothing —
+it goes with point 10, after the switchover, not before.
 
 - [x] `notifications.ts` → `GET /api/notifications`, which assembles the three
       streams server-side. The browser used to run those queries itself, and
@@ -152,8 +152,10 @@ password-reset mail first.
 - [x] **The public form** — `api/routes/public.js`: the enquiry endpoint and
       the branch list, with the insert policy's length caps carried across to
       the character
-- [ ] The uploads endpoints — serve a CV to whoever may read it, take a new one
-- [ ] Wire the panel's 24 files to the API instead of to Supabase
+- [x] `auth.ts`, `TeamEditor.tsx`, `admin/reset/page.tsx` → `api/routes/account.js`
+      and `src/lib/cms/team.ts`. See point 6.
+- [x] The uploads endpoints — serve a CV to whoever may read it, take a new one
+- [x] Wire the panel's files to the API instead of to Supabase
 
 Role checks, against the real database with three throwaway accounts:
 
@@ -201,9 +203,9 @@ Four things the tests found that reading the code would not have:
   checked in the handler now, so a wrong one is a 400 that names the valid
   values.
 - `profiles` has no `name` column.
-- [ ] Endpoints for each of the 21 `from(...)` call sites
-- [ ] Role checks and the ten guards above
-- [ ] `API_SERVICE_TOKEN` for server-to-server calls, signed sessions for people
+- [x] Endpoints for each of the 21 `from(...)` call sites
+- [x] Role checks and the ten guards above
+- [x] `API_SERVICE_TOKEN` for server-to-server calls, signed sessions for people
 
 ### 3. Login
 - [ ] Email + password against the imported bcrypt hashes
@@ -267,7 +269,7 @@ and nothing points at it to say so.
       rather than after, by a 413. Anything compressed lands around 25 MB and is
       unaffected.
 
-### 6. Edge functions → API — PARTLY DONE (2026-12-16)
+### 6. Edge functions → API — DONE (2026-12-16)
 - [x] enquiry-email → `api/lib/notify.js`. Odoo and the three emails, same
       behaviour, including the parts that look like omissions: an enquiry goes
       to Odoo and is NOT emailed, and applications are silent while `MAIL_TO`
@@ -276,9 +278,102 @@ and nothing points at it to say so.
       Script web app). The SMTP fallback is gone: it sent as whichever personal
       mailbox owned the app password, which is the wrong name on the envelope.
       `WEBHOOK_SECRET` is no longer needed, since nothing posts in from outside.
-- [ ] create-admin — still Supabase only. `AccessRequests` and `TeamEditor`
-      both call it to make an account and email the credentials, and the
-      password-reset half of `src/lib/cms/auth.ts` goes with it.
+- [x] create-admin → `POST /api/staff`. Its decisions were kept rather than
+      revisited, each having been paid for once: an unknown role is REFUSED
+      rather than defaulted to admin, an address that already has a login is
+      adopted rather than rejected, a login with no role is given the generated
+      password and told it, and a working admin's password is never touched.
+      What went is the rollback — the login and the profile were two calls to
+      two systems with a compensating delete if the second failed; they are two
+      statements in one transaction now.
+- [x] The password reset, which was never a function at all — Supabase held the
+      token inside auth, mailed it from a dashboard template nobody here had
+      read, and handed the browser a short-lived session. Now:
+      `POST /api/auth/forgot` issues it, `POST /api/auth/reset/check` says
+      whether it still holds, and `POST /api/auth/reset` spends it. Three new
+      nullable columns on `users` is the whole of the new state.
+- [x] `signUp` is gone. Open sign-up existed so an invited teammate could
+      create the login a browser could not, with a trigger granting the role
+      from an allowlist. Accounts are made outright now; nothing called it.
+- [x] `FunctionNotDeployed` is gone with it, and the Team screen's
+      "accounts cannot be created yet — run `npx supabase functions deploy`"
+      notice. There is nothing left to deploy: the endpoint ships with the API
+      answering every other request on that screen.
+
+What is deliberately different, and why:
+
+- **The reset token is stored as a SHA-256, not as itself.** A plain hash, no
+  work factor, which is right rather than lazy: 32 random bytes have nothing to
+  guess, so slowness protects nothing. What it buys is that a backup on
+  somebody's laptop holds hashes of links rather than working links.
+- **The rate limit changed shape.** Supabase capped auth mail per PROJECT —
+  thirty an hour across every address — which is why approving one new admin
+  could use up everybody else's password reset. This caps per address, for a
+  minute. The person a burst of presses slows down is the person pressing.
+- **A throttled or unknown address is reported only to a caller who is already
+  signed in as staff.** From the public form every answer is `{"ok":true}`,
+  whatever happened, because "that address asked recently" says the address
+  exists. The Team screen is told, because the super admin there just created
+  the account and needs to know whether to read the password out loud.
+- **Removing somebody deletes their login too.** The Supabase path deleted the
+  role and left the auth user, telling the super admin to go and delete it in
+  the dashboard — almost nobody did, so logins accumulated that could sign in
+  and do nothing. The confirmation wording changed to match.
+- **The reset link is spent by the button, never by the link being opened.**
+  Kept from the Supabase version, which learned it the hard way: mail scanners
+  open every link in a message, and when the link was Supabase's own verify
+  endpoint that fetch spent the token and the real click landed on "invalid or
+  has expired", seconds after the mail arrived.
+
+Proved against the real database, with a mail stub standing in for the Apps
+Script web app, and then driven in a real browser. Everything it made was named
+`zz-*-probe@buildon.co.in` and removed by that address afterwards; 16 of 16
+tables still count the same and no real account was left holding a token.
+
+  POST /api/staff
+    unknown role refused, not defaulted            400 names the valid ones
+    non-super-admin / stranger                     403 / 401
+    new account made, credentials mailed           200, password is bcrypt
+    the account can sign in with what it was sent  200
+    asked again for a working admin                200, existing, nothing sent
+    its password still signs in                    200, role changed as asked
+    a login with no role                           adopted, told its password
+
+  POST /api/auth/forgot
+    unknown address, anonymous                     200 {"ok":true}
+    known address, anonymous                       200 {"ok":true} — identical
+    the token in the row is a SHA-256              not the one in the mail
+    asked twice, anonymous                         200 {"ok":true}
+    asked twice, as a super admin                  throttled, with the reason
+
+  POST /api/auth/reset
+    short password                                 400
+    good token                                     200 + a session cookie
+    the chosen password signs in                   200
+    the mailed one no longer does                  401
+    the same link twice                            400 expired
+    a link whose expiry has passed                 400, password untouched
+
+  the reset page, in Chrome
+    /admin/reset with no token                     "That link has expired"
+    the mailed link                                the form, token out of the URL
+    typing a password                              "Password changed", signs in
+    pressing the same link again                   "That link has expired"
+
+  the Team screen, in Chrome
+    create from the form                           row appears, mail sent
+    change the role in the dropdown                PATCH, database agrees
+    remove                                         profile AND login both gone
+
+One bug the browser found that reading the code would not have: React mounts
+an effect, tears it down and mounts it again in development, and the first pass
+had already taken the token out of the address bar — so the second read found
+nothing and a freshly mailed link was reported as expired. The page asks what
+it already holds before it asks the URL.
+
+Still untested end to end: the real Apps Script web app. Everything above ran
+against a stub that answers what it answers; whether the company's mailer
+accepts these two messages is the one thing only `MAIL_WEBAPP_URL` can settle.
 
 ### 7. Lead alerts and Odoo — DONE (2026-12-16)
 - [x] The notify triggers are API code on save: enquiry → Odoo, application →
@@ -380,7 +475,13 @@ Two things the Action was missing and would have failed quietly on:
 ### 10. Settings
 - [ ] Add `DB_*`, `UPLOADS_DIR`, `SIGNING_SECRET`, `API_SERVICE_TOKEN`,
       `MAIL_*`, `ODOO_WEBHOOK_URL`
-- [ ] Remove `SUPABASE_*` and `NETLIFY_*` — last, once nothing reads them
+- [ ] Remove `SUPABASE_*` and `NETLIFY_*` — last, once nothing reads them.
+      As of 2026-12-16 nothing in `src/` does: the panel no longer imports the
+      Supabase client at all. What still reads them is the migration tooling
+      (`scripts/export-supabase.mjs`, `move.mjs`, `db-*.mjs`, and the
+      Supabase side of `scripts/lib/pull.mjs` and `cache-db.mjs`), which is the
+      only reason to keep them until the switchover is finished. **Do not
+      comment them out and build** — that broke the admin panel once already.
 
 ### 11. The move — rows DONE (2026-12-15), files outstanding
 - [x] `npm run move` — **18,886 rows into Hostinger, 16 of 16 tables match**
