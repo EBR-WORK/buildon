@@ -17,7 +17,7 @@
  * before they press send.
  */
 
-import { supabase } from "./supabase";
+import { api } from "./api";
 
 export type Enquiry = {
   id: number;
@@ -64,12 +64,6 @@ export type NewEnquiry = {
   page?: string;
 };
 
-/** Empty strings become null: a column that means "not asked" should not hold "". */
-const orNull = (value: string | undefined) => {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-};
-
 /**
  * Record an enquiry.
  *
@@ -77,30 +71,25 @@ const orNull = (value: string | undefined) => {
  * telling someone their message was received when it was not.
  */
 export async function submitEnquiry(entry: NewEnquiry) {
-  if (!supabase) throw new Error("not-configured");
-
-  const { error } = await supabase.from("enquiries").insert({
-    name: entry.name.trim(),
-    email: entry.email.trim(),
-    phone: entry.phone.trim(),
-    message: entry.message.trim(),
-    company: orNull(entry.company),
-    enquiry_type: orNull(entry.enquiryType),
-    product: orNull(entry.product),
-    quantity: Number.isFinite(entry.quantity) ? entry.quantity : null,
-    place_id: Number.isFinite(entry.placeId) ? entry.placeId : null,
-    city: orNull(entry.city),
-    country: orNull(entry.country),
-    source: orNull(entry.source),
-    page: orNull(entry.page),
+  /* Throws on failure so the form can fall back to a mail draft rather than
+     telling somebody their message was received when it was not. */
+  await api("/api/public/enquiries", {
+    body: {
+      name: entry.name,
+      email: entry.email,
+      phone: entry.phone,
+      message: entry.message,
+      company: entry.company,
+      enquiryType: entry.enquiryType,
+      product: entry.product,
+      quantity: entry.quantity,
+      city: entry.city,
+      country: entry.country,
+      source: entry.source,
+      page: entry.page,
+      placeId: entry.placeId,
+    },
   });
-
-  if (!error) return;
-
-  /* A policy refusal means the row failed the length checks — which the form
-     checks first, so reaching this is a bug rather than a typo. It is still
-     thrown, because the visitor's message must not be lost either way. */
-  throw new Error(error.message);
 }
 
 /* The admin half of this file moved to leads.ts when an enquiry became a

@@ -9,7 +9,7 @@
  * than presales doing it.
  */
 
-import { supabase } from "./supabase";
+import { api } from "./api";
 import type { Lead } from "./leads";
 
 export type LeadTask = {
@@ -24,110 +24,88 @@ export type LeadTask = {
 };
 
 export async function listTasks(): Promise<LeadTask[]> {
-  if (!supabase) return [];
-
-  const { data, error } = await supabase
-    .from("lead_tasks")
-    .select("*")
-    /* Open first, then by when they are due — nulls last, because a task with
-       no date is not more urgent than one due today. */
-    .order("done", { ascending: true })
-    .order("due_on", { ascending: true, nullsFirst: false })
-    .limit(300);
-
-  if (error) throw new Error(error.message);
-  return (data ?? []) as LeadTask[];
+  const { tasks } = await api<{ tasks: LeadTask[] }>("/api/tasks");
+  return tasks;
 }
 
 export async function addTask(enquiryId: number, action: string, dueOn: string | null) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data: session } = await supabase.auth.getSession();
-  const uid = session.session?.user.id;
-  if (!uid) throw new Error("Your session has expired. Sign in again.");
-
-  const { data, error } = await supabase
-    .from("lead_tasks")
-    .insert({
-      enquiry_id: enquiryId,
-      action: action.trim(),
-      due_on: dueOn || null,
-      created_by: uid,
-    })
-    .select("*");
-
-  if (error) throw new Error(error.message);
-  /* A filtered insert is no error and no rows — the same shape as everywhere
-     else, and the same reason for checking. */
-  if (!data || data.length === 0) {
-    throw new Error("That did not save. Only presales and marketing can add a task.");
-  }
-  return data[0] as LeadTask;
+  /* Returns the row the database made, because the tracker puts it straight
+     at the top of its list rather than reloading everything. */
+  const { task } = await api<{ task: LeadTask }>("/api/tasks", {
+    body: { enquiry_id: enquiryId, action, due_on: dueOn },
+  });
+  return task;
 }
 
 export async function completeTask(id: number, done: boolean) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data, error } = await supabase
-    .from("lead_tasks")
-    .update({ done })
-    .eq("id", id)
-    .select("id");
-
-  if (error) throw new Error(error.message);
-  if (!data || data.length === 0) {
-    throw new Error("That did not save. This task is on a lead that is not yours.");
-  }
+  await api(`/api/tasks/${id}`, { method: "PATCH", body: { done } });
 }
 
-/* ---------------------------------------------------------------- realtime */
+/* ----------------------------------------------------------------- polling */
 
 /**
- * Stream changes to leads and tasks.
+ * Tell me when a lead or a task changes.
  *
- * Supabase applies the same policies to the stream as to a query, so presales
- * receives every assignment and a salesperson receives only their own without
- * either being asked for. The callback is handed the change; what to do with
- * it is the screen's business.
+ * This was a Supabase Realtime socket. Hostinger's shared hosting does not
+ * promise WebSockets, so the tracker asks instead: every few seconds, "has
+ * anything moved since this moment?", and the API answers with a count.
  *
- * Returns the unsubscribe. A channel left open after the screen is gone keeps
- * a socket and keeps calling into a component that no longer exists.
+ * What the socket did for free, and what now has to be done on purpose:
+ * Supabase applied the row policies to the stream, so presales received every
+ * assignment and a salesperson received only their own without anybody
+ * writing that down. The endpoint applies leadScope for the same reason — see
+ * GET /api/leads/changes.
+ *
+ * The interval is five seconds and only runs while the tab is visible. A
+ * tracker nobody is looking at does not need to know, and the alternative is
+ * a laptop in a bag talking to the server all night.
  */
 export function watchLeads(onChange: () => void) {
-  if (!supabase) return () => {};
+  let since = new Date().toISOString();
+  let stopped = false;
 
-  const channel = supabase
-    .channel("presales-tracker")
-    .on("postgres_changes", { event: "*", schema: "public", table: "enquiries" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "lead_tasks" }, onChange)
-    .subscribe();
+  const tick = async () => {
+    if (stopped || document.visibilityState !== "visible") return;
+    try {
+      const result = await api<{ changed: number; now: string }>("/api/leads/changes", {
+        query: { since },
+      });
+      /* The server's clock, not ours. A browser a few seconds fast would
+         otherwise skip changes made in the gap, every single poll. */
+      since = result.now;
+      if (result.changed > 0) onChange();
+      live(true);
+    } catch {
+      live(false);
+    }
+  };
+
+  const timer = window.setInterval(tick, 5000);
+  void tick();
 
   return () => {
-    void supabase?.removeChannel(channel);
+    stopped = true;
+    window.clearInterval(timer);
   };
 }
 
-/** Whether the socket is actually connected, for the LIVE badge. */
-export function watchConnection(onState: (live: boolean) => void) {
-  if (!supabase) return () => {};
+/**
+ * Whether the last ask was answered, for the LIVE badge.
+ *
+ * It used to mean "the socket is open". It now means "the server answered
+ * recently", which is the honest version of the same promise: the badge is
+ * there to say the numbers can be trusted, and both states say that.
+ */
+let listener: ((live: boolean) => void) | null = null;
+const live = (ok: boolean) => listener?.(ok);
 
-  const channel = supabase
-    .channel("presales-presence")
-    .subscribe((state) => {
-      /* SUBSCRIBED is the only state that means the stream is flowing. The
-         badge must follow it rather than being lit once and left on: a dropped
-         socket with a LIVE badge above it is worse than no badge. */
-      onState(state === "SUBSCRIBED");
-    });
-
+export function watchConnection(onState: (connected: boolean) => void) {
+  listener = onState;
   return () => {
-    void supabase?.removeChannel(channel);
+    listener = null;
   };
 }
 
-/* ------------------------------------------------------------- the tracker */
-
-/** Only leads somebody holds. An unassigned lead is marketing's problem. */
 export const assignedOnly = (leads: Lead[]) =>
   leads.filter((lead) => lead.assigned_to && !lead.archived);
 

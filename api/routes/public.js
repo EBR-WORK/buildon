@@ -55,6 +55,42 @@ export default {
   },
 
   /**
+   * Somebody asking for a panel account.
+   *
+   * Public, because the person asking has no account yet — that is the point.
+   * It writes a row a super admin decides on later and grants nothing, which
+   * is why it can be open: the worst a stranger does here is add a line to a
+   * list somebody reads.
+   */
+  "POST /api/public/access-requests": async (request, response, { env, input }) => {
+    const email = trimmed(input.email);
+    const name = trimmed(input.name);
+    const role = trimmed(input.requested_role ?? input.requestedRole);
+
+    if (email.length < 5 || email.length > 200) throw new HttpError(400, "An email is required.");
+    if (name.length < 2 || name.length > 120) throw new HttpError(400, "A name is required.");
+
+    /* One pending request per address. Asking twice is somebody wondering
+       whether the first went through, not a second person. */
+    const existing = await all(
+      "select id from access_requests where email = ? and status = 'pending'",
+      [email],
+      env,
+    );
+    if (existing.length) {
+      json(response, 200, { ok: true, already: true });
+      return;
+    }
+
+    await run(
+      "insert into access_requests (created_at, email, name, requested_role, note, status) values (utc_timestamp(6), ?, ?, ?, ?, 'pending')",
+      [email, name, role || null, trimmed(input.note).slice(0, 1000) || null],
+      env,
+    );
+    json(response, 201, { ok: true });
+  },
+
+  /**
    * An enquiry from the website.
    *
    * Returns nothing about the row it made. The visitor does not need the id

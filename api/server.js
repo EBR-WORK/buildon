@@ -120,6 +120,9 @@ const PUBLIC = new Set([
   /* The careers form. The CV rides with it, so there is no upload endpoint
      a passer-by could fill a disk through. */
   "POST /api/public/applications",
+  /* Asking for an account. The person has no account yet, which is the
+     point, and the row grants nothing until a super admin decides. */
+  "POST /api/public/access-requests",
 ]);
 
 const match = router(routes);

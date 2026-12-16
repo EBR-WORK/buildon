@@ -103,7 +103,13 @@ export default {
         [...scope.params, at],
         env,
       ),
-      all("select id, updated_at from lead_tasks where updated_at > ?", [at], env),
+      /* lead_tasks has no updated_at — a task changes when it is created and
+         when it is finished, and those are the two columns it keeps. */
+      all(
+        "select id from lead_tasks where created_at > ? or done_at > ?",
+        [at, at],
+        env,
+      ),
     ]);
 
     json(response, 200, { changed: leads.length + tasks.length, now: new Date().toISOString() });

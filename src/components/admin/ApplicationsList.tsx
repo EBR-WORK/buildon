@@ -119,9 +119,11 @@ export default function ApplicationsList() {
   async function openCv(row: Application) {
     if (!row.cv_path) return;
     try {
-      /* Opened from the handler, not an href: the link does not exist until
-         now, and asking for it is what creates it. */
-      window.open(await cvLink(row.cv_path), "_blank", "noopener");
+      /* The endpoint checks permission on every request, so this is a plain
+         URL rather than a signed one that had to be asked for. Opened from
+         the handler all the same, so a 403 lands in the catch below instead
+         of in a blank tab. */
+      window.open(cvLink(row.id), "_blank", "noopener");
     } catch (e) {
       notify("Could not open that CV", e instanceof Error ? e.message : undefined, "danger");
     }

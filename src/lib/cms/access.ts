@@ -10,7 +10,7 @@
  * who has asked.
  */
 
-import { supabase } from "./supabase";
+import { api } from "./api";
 import type { AdminRole } from "./roles";
 
 export type AccessRequest = {
@@ -38,43 +38,21 @@ export async function requestAccess(entry: {
   role: AdminRole;
   note?: string;
 }) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { error } = await supabase.from("access_requests").insert({
-    email: entry.email.trim().toLowerCase(),
-    name: entry.name.trim(),
-    requested_role: entry.role,
-    note: entry.note?.trim() || null,
+  await api("/api/public/access-requests", {
+    body: {
+      email: entry.email.trim().toLowerCase(),
+      name: entry.name.trim(),
+      requested_role: entry.role,
+      note: entry.note?.trim(),
+    },
   });
-
-  if (!error) return;
-
-  /* The unique index on a pending request per address. Not an error worth
-     showing: from the asker's side, "I already asked" and "asked just now"
-     are the same outcome. */
-  if (/duplicate key|unique constraint/i.test(error.message)) return;
-
-  if (/rate|limit|too many/i.test(error.message)) {
-    throw new Error("Too many requests just now. Wait a minute and try again.");
-  }
-  throw new Error(error.message);
 }
 
 /* ------------------------------------------------------------------ admin */
 
 export async function listAccessRequests(): Promise<AccessRequest[]> {
-  if (!supabase) throw new Error("not-configured");
-
-  const { data, error } = await supabase
-    .from("access_requests")
-    .select("*")
-    /* Pending first, then newest: this list is opened to answer something. */
-    .order("status", { ascending: true })
-    .order("created_at", { ascending: false })
-    .limit(200);
-
-  if (error) throw new Error(error.message);
-  return (data ?? []) as AccessRequest[];
+  const { requests } = await api<{ requests: AccessRequest[] }>("/api/access-requests");
+  return requests;
 }
 
 /**
@@ -87,17 +65,5 @@ export async function listAccessRequests(): Promise<AccessRequest[]> {
  * one still showing as pending.
  */
 export async function decideAccessRequest(id: number, status: "approved" | "declined") {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { data, error } = await supabase
-    .from("access_requests")
-    .update({ status })
-    .eq("id", id)
-    .select("id");
-
-  if (error) throw new Error(error.message);
-  /* A filtered update is no error and no rows — see enquiries.ts. */
-  if (!data || data.length === 0) {
-    throw new Error("That did not save. Only a super admin can decide a request.");
-  }
+  await api(`/api/access-requests/${id}`, { method: "PATCH", body: { status } });
 }

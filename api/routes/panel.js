@@ -137,7 +137,16 @@ export default {
       [input.enquiry_id, String(input.action).slice(0, 500), input.due_on || null, actor?.id ?? null],
       env,
     );
-    json(response, 201, { id: result.insertId });
+
+    /* The whole row, not just the id. The tracker puts the new task straight
+       at the top of its list rather than reloading, and it needs the columns
+       the database filled in — created_at, and the defaults. */
+    const task = await one(
+      "select id, enquiry_id, action, due_on, done, done_at, done_by, created_by, created_at from lead_tasks where id = ?",
+      [result.insertId],
+      env,
+    );
+    json(response, 201, { task });
   },
 
   "PATCH /api/tasks/:id": async (request, response, { env, actor, input }) => {
@@ -250,6 +259,87 @@ export default {
       [request.params.key, String(input.value ?? ""), actor?.id ?? null],
       env,
     );
+    json(response, 200, { ok: true });
+  },
+
+  /* -------------------------------------------------------------- branches */
+
+  /**
+   * Branches are a super admin's to manage.
+   *
+   * Reading them is not — a lead has to be assigned to one and the enquiry
+   * form offers them — so GET /api/places is open to staff and only the three
+   * writes are restricted, which is how the policy had it.
+   */
+  "POST /api/places": async (request, response, { env, actor, input }) => {
+    must(isSuperAdmin(actor), "Only a super admin can add a branch.");
+    const name = String(input.name ?? "").trim();
+    if (!name || name.length > 120) throw new HttpError(400, "A branch needs a name.");
+
+    const existing = await one("select id from places where name = ?", [name], env);
+    if (existing) throw new HttpError(409, `There is already a branch called ${name}.`);
+
+    const result = await run(
+      "insert into places (name, active, created_at) values (?, 1, utc_timestamp(6))",
+      [name],
+      env,
+    );
+    json(response, 201, { id: result.insertId, name, active: true });
+  },
+
+  "PATCH /api/places/:id": async (request, response, { env, actor, input }) => {
+    must(isSuperAdmin(actor), "Only a super admin can change a branch.");
+
+    const sets = [];
+    const params = [];
+    if ("name" in input) {
+      const name = String(input.name ?? "").trim();
+      if (!name || name.length > 120) throw new HttpError(400, "A branch needs a name.");
+      sets.push("name = ?");
+      params.push(name);
+    }
+    if ("active" in input) {
+      sets.push("active = ?");
+      params.push(input.active ? 1 : 0);
+    }
+    if (!sets.length) throw new HttpError(400, "Nothing to change.");
+
+    const result = await run(
+      `update places set ${sets.join(", ")} where id = ?`,
+      [...params, request.params.id],
+      env,
+    );
+    if (!result.affectedRows) throw new HttpError(404, "No such branch.");
+    json(response, 200, { ok: true });
+  },
+
+  /**
+   * How many leads and people point at each branch.
+   *
+   * So that switching one off is an informed decision rather than a surprise
+   * a week later. Counted in the database rather than by fetching both tables
+   * and counting in the browser, which is what it used to do.
+   */
+  "GET /api/places/usage": async (request, response, { env, actor }) => {
+    must(isSuperAdmin(actor), "Only a super admin can see this.");
+    const [leads, staff] = await Promise.all([
+      all("select place_id, count(*) as n from enquiries where place_id is not null group by place_id", [], env),
+      all("select place_id, count(*) as n from profiles where place_id is not null group by place_id", [], env),
+    ]);
+    const usage = {};
+    for (const row of leads) usage[row.place_id] = { leads: row.n, staff: 0 };
+    for (const row of staff) {
+      usage[row.place_id] ??= { leads: 0, staff: 0 };
+      usage[row.place_id].staff = row.n;
+    }
+    json(response, 200, { usage });
+  },
+
+  /** Remove an application, and the CV with it. HR's call. */
+  "DELETE /api/applications/:id": async (request, response, { env, actor }) => {
+    must(canManageJobs(actor), "Only HR can remove an application.");
+    const result = await run("delete from applications where id = ?", [request.params.id], env);
+    if (!result.affectedRows) throw new HttpError(404, "No such application.");
     json(response, 200, { ok: true });
   },
 
