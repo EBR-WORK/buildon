@@ -80,7 +80,7 @@ export default {
 
     await transaction(async (connection) => {
       const [[current]] = await connection.query(
-        "select `key`, data, updated_at from content where `key` = ? for update",
+        "select `key`, data, updated_at, updated_by from content where `key` = ? for update",
         [key],
       );
 
@@ -93,11 +93,17 @@ export default {
       }
 
       /* The replaced row, kept. Same transaction as the write, so a history
-         cannot be missing the rows whose save failed halfway. */
+         cannot be missing the rows whose save failed halfway.
+         
+         created_by is the person who WROTE that version — `old.updated_by`,
+         as the trigger had it — not the one replacing it now. Writing the
+         replacer inverted the whole table: every archived version was
+         credited to whoever came after it, so "who wrote this" answered with
+         the wrong name for everything from the migration onward. */
       if (current) {
         await connection.query(
           "insert into content_versions (`key`, data, created_at, created_by) values (?, ?, utc_timestamp(6), ?)",
-          [key, asJson(current.data), by],
+          [key, asJson(current.data), current.updated_by ?? null],
         );
       }
 

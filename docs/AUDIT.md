@@ -158,10 +158,14 @@ admin. With 10 above, a lead can actually be assigned to a content editor.
 
 ## The audit trail
 
-### 13. `content_versions` credits the wrong person — *verified*
+### 13. ~~`content_versions` credits the wrong person~~ — FIXED
 The trigger wrote `created_by = old.updated_by` — the archived version is
 credited to whoever **wrote** it. The API writes the person doing the
 overwrite, so "who wrote this" is inverted for everything from now on.
+
+**Fixed.** Checked with two accounts saving in turn: Alice's version is
+credited to Alice, not to Bob who replaced it. Before the fix it would have
+read Bob.
 
 ### 14. Website enquiries get no `created` event — *reported*
 `log_lead_change()` fired on insert, so every enquiry from the site started
