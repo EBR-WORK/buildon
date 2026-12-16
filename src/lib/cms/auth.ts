@@ -11,6 +11,16 @@
  * they attempt will still be refused by Postgres.
  */
 
+import { api, ApiError, isUnauthorized } from "./api";
+/**
+ * Still here, and only for the four things that need email.
+ *
+ * Signing in, signing out and reading the session now go through our API.
+ * Password resets, setting a new password, inviting an admin and signing up
+ * all send mail, and the mail path is the next piece of the migration — so
+ * they keep using Supabase until it exists. Leaving them pointed at a server
+ * that works beats pointing them at one that does not yet.
+ */
 import { supabase } from "./supabase";
 import { can, describeRole, type AdminRole, type Capability } from "./roles";
 
@@ -51,52 +61,35 @@ export async function loadProfile(): Promise<{
   profile: AdminProfile | null;
   email: string | null;
 }> {
-  if (!supabase) return { signedIn: false, profile: null, email: null };
-
-  const { data: sessionData } = await supabase.auth.getSession();
-  const user = sessionData.session?.user;
-  if (!user) return { signedIn: false, profile: null, email: null };
-
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("id, email, role, place_id")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  /* maybeSingle, not single: no row is the expected answer for somebody who
-     signed up without an invite, and `single` reports that as an error. */
-  if (error || !data) {
-    return { signedIn: true, profile: null, email: user.email ?? null };
+  try {
+    const { user } = await api<{ user: AdminProfile | null }>("/api/auth/me");
+    /* The API answers 401 when nobody is signed in, so reaching here with a
+       null user means a service-token call — not something the panel does. */
+    if (!user) return { signedIn: false, profile: null, email: null };
+    return { signedIn: true, profile: user, email: user.email };
+  } catch (error) {
+    if (isUnauthorized(error)) return { signedIn: false, profile: null, email: null };
+    throw error;
   }
-
-  return {
-    signedIn: true,
-    profile: data as AdminProfile,
-    email: user.email ?? null,
-  };
 }
 
 export async function signIn(email: string, password: string) {
-  if (!supabase) throw new Error("The database is not configured.");
-
-  const { error } = await supabase.auth.signInWithPassword({
-    email: email.trim(),
-    password,
-  });
-
-  if (error) {
-    /* Supabase answers a wrong password and an unknown address identically, on
-       purpose — telling them apart lets anyone test which addresses exist. The
-       message is rewritten only to drop the API wording. */
-    throw new Error(
-      /invalid login credentials/i.test(error.message)
-        ? "That email and password do not match."
-        : error.message,
-    );
+  try {
+    await api("/api/auth/login", { body: { email: email.trim(), password } });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      /* The API answers a wrong password and an unknown address identically,
+         and in the same time. Repeating its message keeps that true here:
+         anything more specific would undo the thing it is doing. */
+      throw new Error("That email and password do not match.");
+    }
+    if (error instanceof ApiError && error.status === 403) {
+      throw new Error(error.message);
+    }
+    throw error;
   }
 }
 
-/** Thrown when the email was refused for being too soon, not for being wrong. */
 export class EmailRateLimited extends Error {}
 
 /** Where the link in the email lands. Must be allow-listed in Supabase. */
@@ -159,8 +152,9 @@ export async function setNewPassword(password: string) {
 }
 
 export async function signOut() {
-  await supabase?.auth.signOut();
+  await api("/api/auth/logout", { method: "POST" });
 }
+
 
 /**
  * Create an account for someone, as a super admin.

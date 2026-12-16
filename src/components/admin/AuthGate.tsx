@@ -30,7 +30,7 @@ import {
   ROLES,
   type AdminRole,
 } from "@/lib/cms/roles";
-import { isSupabaseConfigured, supabase } from "@/lib/cms/supabase";
+import { ApiError } from "@/lib/cms/api";
 import { usePathname } from "next/navigation";
 
 /**
@@ -77,13 +77,14 @@ export function useAdminMaybe() {
   return useContext(AuthContext);
 }
 
-type Status = "loading" | "out" | "no-access" | "in";
+type Status = "loading" | "unreachable" | "out" | "no-access" | "in";
 
 export default function AuthGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [status, setStatus] = useState<Status>("loading");
   const [profile, setProfile] = useState<AdminProfile | null>(null);
   const [email, setEmail] = useState<string | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
 
   /* Split in two so the effect never calls a state setter synchronously: the
      fetch is awaited and only the callback writes state. That is also what
@@ -100,22 +101,42 @@ export default function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let alive = true;
-    loadProfile().then((result) => {
-      if (alive) apply(result);
-    });
-
-    /* The session can change without this tab doing anything: a token refresh,
-       a sign-out in another tab, an expiry. Without this the panel would keep
-       rendering a form whose every save had started failing. */
-    const subscription = supabase?.auth.onAuthStateChange(() => {
-      loadProfile().then((result) => {
+    loadProfile()
+      .then((result) => {
         if (alive) apply(result);
+      })
+      .catch((error) => {
+        /* The API not answering is a different thing from nobody being signed
+           in, and the panel has to say which. Without this it sat on
+           "loading" for ever, which tells the person nothing and tells them
+           it slowly. */
+        if (alive) {
+          setReason(error instanceof ApiError ? error.message : String(error));
+          setStatus("unreachable");
+        }
       });
-    });
+
+    /* The session can change without this tab doing anything: it expires, or
+       somebody signs out in another tab. Supabase pushed those; a cookie does
+       not, so the panel asks.
+
+       On focus rather than on a timer. A tab nobody is looking at does not
+       need to know, and a timer would keep a sleeping laptop talking to the
+       server all night for an answer nobody is waiting for. */
+    const recheck = () => {
+      if (document.visibilityState === "visible") {
+        loadProfile().then((result) => {
+          if (alive) apply(result);
+        });
+      }
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
 
     return () => {
       alive = false;
-      subscription?.data.subscription.unsubscribe();
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
     };
   }, [apply]);
 
@@ -138,13 +159,15 @@ export default function AuthGate({ children }: { children: ReactNode }) {
      them would change the hook order between renders. */
   if (pathname === RESET_PATH) return <>{children}</>;
 
-  if (!isSupabaseConfigured) {
+  if (status === "unreachable") {
     return (
-      <Shell title="The database is not configured">
+      <Shell title="Cannot reach the panel's API">
         <p className="text-[15px] leading-relaxed text-ink-500">
-          Set <code className="text-ink-900">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
-          <code className="text-ink-900">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> in{" "}
-          <code className="text-ink-900">.env.local</code>, then restart the dev server.
+          {reason ?? "The API did not answer."}
+        </p>
+        <p className="mt-3 text-[15px] leading-relaxed text-ink-500">
+          In development, start it with <code className="text-ink-900">npm run api</code>.
+          In production, check the Node app in hPanel.
         </p>
       </Shell>
     );

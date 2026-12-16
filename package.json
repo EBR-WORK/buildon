@@ -29,7 +29,8 @@
     "mysql:schema": "node scripts/mysql-schema.mjs",
     "export:storage": "node scripts/export-storage.mjs",
     "mysql:apply": "node scripts/mysql-apply.mjs",
-    "move": "node scripts/move.mjs"
+    "move": "node scripts/move.mjs",
+    "api": "node api/server.js"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",

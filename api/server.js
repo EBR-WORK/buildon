@@ -126,8 +126,46 @@ const match = router(routes);
 
 /* ---------------------------------------------------------------- server */
 
+/**
+ * Who may call this from a browser.
+ *
+ * In production nobody needs to: the site and the API are both on
+ * buildon.co.in and a same-origin request carries the cookie without being
+ * allowed to. This is for development, where the site is on :3000 and the API
+ * on :4000, and without it every request is blocked before it is sent.
+ *
+ * A list, not "*". With credentials a wildcard is refused by the browser
+ * anyway, and it should be: it would let any page anybody visits make
+ * requests as whoever is signed in to the panel.
+ */
+const ALLOWED_ORIGINS = new Set(
+  (env.CORS_ORIGINS ?? "http://localhost:3000,http://localhost:3001")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
+
+function cors(request, response) {
+  const origin = request.headers.origin;
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) return;
+  response.setHeader("Access-Control-Allow-Origin", origin);
+  response.setHeader("Access-Control-Allow-Credentials", "true");
+  response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE");
+  /* Vary, so a cache that saw one origin's answer does not hand it to
+     another. */
+  response.setHeader("Vary", "Origin");
+}
+
 const server = createServer((request, response) => {
   const url = new URL(request.url, `http://${request.headers.host ?? "localhost"}`);
+  cors(request, response);
+
+  if (request.method === "OPTIONS") {
+    response.writeHead(204);
+    response.end();
+    return;
+  }
 
   handle(response, async () => {
     const route = match(request.method, url.pathname);
