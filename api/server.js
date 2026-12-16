@@ -202,9 +202,26 @@ const server = createServer((request, response) => {
     /* Routes that take a raw file read the body themselves. Parsing it as
        JSON first would consume the stream and leave them nothing. */
     const RAW = new Set(["POST /api/uploads/media"]);
+
+    /**
+     * How large a JSON body may be, per route.
+     *
+     * A megabyte everywhere was the default and it quietly broke the careers
+     * form: the CV rides inside that JSON as base64, which is a third larger
+     * than the file, so anything over about 730 KB never reached the handler.
+     * The frontend then caught the 413 and resubmitted WITHOUT the CV — code
+     * written for a server that refuses a bad file, doing its job against one
+     * that refused every ordinary one. The application saved; the CV was
+     * gone; nobody was told.
+     *
+     * 12 MB leaves room for the 8 MB the handler allows plus base64's
+     * overhead, so the limit a person meets is the one that names a size.
+     */
+    const LIMITS = { "POST /api/public/applications": 12 * 1024 * 1024 };
+
     const input =
       ["POST", "PUT", "PATCH"].includes(request.method) && !RAW.has(route.key)
-        ? await body(request)
+        ? await body(request, LIMITS[route.key])
         : {};
 
     await route.handler(request, response, { env, actor, input });

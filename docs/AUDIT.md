@@ -15,7 +15,7 @@ it as likely but not certain.
 
 ## Silent failures — the work looks done and is not
 
-### 1. Editing a lead's details saves nothing, and says it did — *verified*
+### 1. ~~Editing a lead's details saves nothing, and says it did~~ — FIXED
 `src/lib/cms/leads.ts` sends ten fields; `PATCH /api/leads/:id` accepts six,
 and only one of them (`place_id`) overlaps. The other nine are dropped. Because
 `place_id` is always in the payload the handler never hits "Nothing to change",
@@ -24,7 +24,11 @@ somebody reloads.
 
 Correcting a phone number is the commonest thing anyone does to a lead.
 
-### 2. Most CVs are thrown away — *verified*
+**Fixed.** The eight detail columns are on the allow-list now. Checked by
+editing lead 5 as marketing and reading the row back: name, phone and company
+all changed in the database.
+
+### 2. ~~Most CVs are thrown away~~ — FIXED
 `body()` caps a JSON request at 1 MB. The CV rides inside that JSON as base64,
 which is a third larger than the file, so a PDF over roughly 730 KB produces a
 body the handler never sees. `applications.ts` catches the 413 and resubmits
@@ -32,6 +36,17 @@ body the handler never sees. `applications.ts` catches the 413 and resubmits
 not for one that refuses every ordinary one.
 
 The application is saved. The CV is gone. Nobody is told.
+
+**Fixed**, and a second fault behind it. The careers form gets a 12 MB body
+limit, which leaves room for the 8 MB the handler allows plus base64's
+overhead — so the limit somebody meets is the one that names a size. But the
+413 was never arriving either: `body()` destroyed the socket on hitting the
+cap, which takes the response with it, and the client saw a dropped connection
+rather than "too large". It drains the request instead now.
+
+Checked with real PDFs of three sizes: 0.5 MB and 3 MB both store the CV (the
+3 MB one is exactly the case that used to vanish), and 9 MB answers
+`413 That is larger than 12 MB.`
 
 ### 3. Assigning a lead no longer changes its status — *reported*
 `lead_assignment_status()` flipped `new` → `assigned` on assignment and back on

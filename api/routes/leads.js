@@ -136,7 +136,41 @@ export default {
    * each endpoint has to remember is a guard that one endpoint will not.
    */
   "PATCH /api/leads/:id": async (request, response, { env, actor, input }) => {
-    const WRITABLE = ["status", "priority", "note", "place_id", "assigned_to", "archived"];
+    /**
+     * What a PATCH may change.
+     *
+     * The six that move a lead through the pipeline, and the eight that are
+     * the lead's own details. The details were missing, and the shape of that
+     * bug is worth remembering: the panel sent ten fields, this accepted one
+     * of them, and because that one (place_id) is always present the handler
+     * never reached "Nothing to change" -- so it answered 200 with the lead
+     * and the panel showed the corrected values until somebody reloaded.
+     * Correcting a phone number is the commonest thing anyone does to a lead,
+     * and it silently did nothing.
+     *
+     * An allow-list rather than "whatever the panel sent", because the columns
+     * NOT here are the ones a person must not set: handled, archived_at,
+     * created_at, and the assignment stamps the handler fills in itself.
+     */
+    const WRITABLE = [
+      /* Where it is in the pipeline. */
+      "status",
+      "priority",
+      "note",
+      "place_id",
+      "assigned_to",
+      "archived",
+      /* Who they are and what they asked for. */
+      "name",
+      "phone",
+      "email",
+      "company",
+      "message",
+      "enquiry_type",
+      "product",
+      "quantity",
+      "source",
+    ];
     const changes = {};
     for (const key of WRITABLE) {
       if (key in input) changes[key] = input[key];

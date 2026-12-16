@@ -33,19 +33,28 @@ export function json(response, status, body, headers = {}) {
  * an endless body is the whole API.
  */
 export function body(request, limit = 1_000_000) {
+  limit = limit ?? 1_000_000;
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     request.on("data", (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(new HttpError(413, "That is too large."));
-        request.destroy();
+        reject(new HttpError(413, `That is larger than ${Math.round(limit / 1048576)} MB.`));
+        /* Drained, not destroyed. Killing the socket here takes the 413 with
+           it — the client sees a dropped connection and cannot tell "too
+           large" from "the server fell over". The careers form depends on
+           that difference: it catches a 413 and resubmits without the CV, and
+           it cannot catch what never arrives. Discarding the rest lets the
+           response be written on a socket that is still open. */
+        chunks.length = 0;
+        request.resume();
         return;
       }
       chunks.push(chunk);
     });
     request.on("end", () => {
+      if (size > limit) return;
       if (!chunks.length) return resolve({});
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
