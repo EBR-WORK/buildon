@@ -176,3 +176,55 @@ One thing is genuinely lost. Supabase applied the same row policies to the
 stream as to a query, so presales received every assignment and a salesperson
 received only their own, without either being asked for. The polling endpoint
 has to apply that itself, and it is the same check the list endpoint makes.
+
+---
+
+## 6. Deploys: the GitHub secrets
+
+Netlify built from the repo and served the result. Hostinger serves; GitHub
+builds. `.github/workflows/deploy.yml` does both halves — `npm run build`, then
+rsync `out/` into `public_html` over SSH.
+
+**It only works from the default branch.** `repository_dispatch` runs the
+workflow file from there, whatever branch the work is on, so the file has to be
+merged before the panel can trigger anything. Until it is, the dispatch answers
+204 and nothing builds, which looks exactly like success.
+
+Settings → Secrets and variables → Actions:
+
+| Secret | What it is |
+|---|---|
+| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS` | The MySQL connection. `db-pull` writes `content/*.json` from it at the start of every build. All four or none — half a connection silently falls back to Supabase, which during the migration is a different database with different content. |
+| `SSH_HOST`, `SSH_PORT`, `SSH_USER` | The same three already in `.env.local`. Port is 65002, not 22. |
+| `SSH_KEY` | A private key, whole file including the BEGIN and END lines. Add the public half under hPanel → Advanced → SSH Access. A key, not the password: a password cannot be given to a script without being typed into one. |
+| `DEPLOY_PATH` | Absolute path to `public_html`, no trailing slash. |
+| `NEXT_PUBLIC_API_URL` | Where the browser finds the API. Inlined into the bundle at build time, so it has to be right *before* the build, not after. |
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_SUPABASE_BUCKET` | Still needed. The panel talks to Supabase for the parts that have not moved, and a build without these produces a panel that cannot reach them. These go when those do, and not before. |
+
+Optional, as a GitHub **variable** rather than a secret: `DEPLOY_BRANCH`, the
+branch to build. Defaults to `stagging`, because the default branch is the
+stale one and a deploy that guessed would publish a months-old site.
+
+### Run it dry first
+
+Actions → Deploy → Run workflow, with **dry_run** ticked. It lists every file
+it would send and every file it would delete, and sends nothing.
+
+Read the deletions. `--delete` is what stops a renamed page being served for
+ever, and the excludes — `uploads/`, `.htaccess`, `.well-known/`, `cgi-bin/` —
+are the only thing standing between it and every image the panel has ever
+uploaded. That list was written from what shared hosting normally keeps in
+`public_html`; it has not been checked against yours.
+
+### Turning it on
+
+The API asks for a rebuild through the `build_hook` setting, which starts
+empty. While it is empty nothing is asked and every save says so in the log.
+
+```
+build_hook        https://api.github.com/repos/<owner>/<repo>/dispatches
+BUILD_HOOK_TOKEN  a personal access token with repo scope   (in the API's .env)
+```
+
+`netlify_build_hook` is a different row and stays as it is — it belongs to the
+live site. Nothing here touches it.

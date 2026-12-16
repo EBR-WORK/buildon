@@ -191,7 +191,7 @@ including to null. The trigger cleared them. A handed-back lead now reads as
 
 ## Not migrated at all
 
-### 18. ~~Every email~~ — FIXED; the rebuild hook is still outstanding
+### 18. ~~Every email and the rebuild hook~~ — FIXED
 `notify_enquiry`, `applications_notify`, `enquiries_notify_assignment`,
 `lead_tasks_notify` and `content_autopublish` were `pg_net` triggers. None has
 a replacement.
@@ -214,8 +214,18 @@ the same link read 31 days on.
 Each path says why it is silent rather than being silent, because a skipped
 send and a successful one otherwise look identical in a log.
 
-**`content_autopublish` is still outstanding** — saving content does not
-rebuild the site. That is point 8, and the only part of this finding left.
+**`content_autopublish` is fixed too** (2026-12-16), in `api/lib/publish.js`.
+A content save asks for a rebuild at most once per cooldown, and a GitHub
+Action builds and ships `out/` over SSH. Checked against the real settings
+table: the first save asks, the next is held for the five minutes somebody
+tuned it to, six minutes on it asks again, and four requests arriving together
+produce one build. The settings were restored afterwards, and the live site's
+`netlify_build_hook` was never read — the API reads a separate `build_hook`
+row, which starts empty so that a save in the new panel cannot deploy the old
+site.
+
+It is built but not switched on: that needs `deploy.yml` on the default branch,
+the repository secrets, and `build_hook` set. See point 8 of MIGRATION.md.
 
 ---
 
@@ -265,10 +275,11 @@ changes every poll.
 
 ## What is left
 
-Everything above is fixed except the rebuild hook in **#18** — which is not a
-defect but point 8 of the migration plan. The emails and the Odoo push are
-done; they send nothing until the five credentials are in `.env.local`, and
-say as much in the log until then.
+Everything above is fixed. **#18** was the last of them, and it is code now
+rather than triggers — but none of it is switched on, and that is the point:
+the emails send nothing until the five credentials are in `.env.local`, and no
+rebuild is asked for until `build_hook` is set. Each says which one is missing
+in the log rather than failing quietly.
 
 Two of #23's three are fixed (the branch type, the long-value checks). The
 third is cosmetic: the CV link's `try/catch` is dead because `window.open`

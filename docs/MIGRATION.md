@@ -246,8 +246,50 @@ and nothing points at it to say so.
       in `.env.local` nothing is sent**, and each path says so in the log
       rather than failing quietly.
 
-### 8. Auto-publish
-- [ ] Replace the Netlify build hook with a rebuild script on the server
+### 8. Auto-publish — BUILT, NOT YET SWITCHED ON (2026-12-16)
+
+The `content_autopublish` trigger is `api/lib/publish.js`, called after a
+content save. Same shape as before: a save asks for a rebuild, at most once per
+cooldown, and nothing waits on it.
+
+- [x] The cooldown. Still `autopublish_cooldown_minutes` and
+      `autopublish_last_request` in `settings`, and it reads the value somebody
+      tuned to 5 rather than the 10 the migration shipped. Now claimed in one
+      statement, so two editors saving together cannot both win it — in
+      Postgres the statement-level trigger gave that for free.
+- [x] The build. A GitHub Action (`.github/workflows/deploy.yml`) builds and
+      rsyncs `out/` to `public_html` over SSH. The server does not build:
+      `next build` across five languages wants more memory and more minutes
+      than shared hosting gives, and a build killed half way leaves
+      `public_html` half written.
+- [x] `db-pull` reads MySQL when `DB_*` is set, Supabase otherwise. The build
+      has to read content from wherever the panel is writing it, and the live
+      Netlify build has no `DB_*` — so it keeps reading Supabase and keeps
+      behaving exactly as today.
+
+**Not switched on, deliberately.** The API reads a new setting, `build_hook`,
+which starts empty; `netlify_build_hook` still holds the live site's hook and
+is untouched. Reading that one here would mean a save in the new panel deploys
+the old site. Setting `build_hook` is the switchover.
+
+Before it can be:
+
+- [ ] `deploy.yml` has to be on the **default branch**. `repository_dispatch`
+      always runs the workflow from there, whatever branch the work is on — on
+      a branch the API answers 204 and nothing happens.
+- [ ] The repository secrets below.
+- [ ] One `dry_run` from the Actions tab, to read the deletion list before
+      `--delete` meets a real `public_html`. The excludes protect `uploads/`,
+      `.htaccess`, `.well-known/` and `cgi-bin/`; that list is the only thing
+      between `--delete` and every uploaded photograph, and it has not been run
+      against the real server.
+- [ ] Set `build_hook` to
+      `https://api.github.com/repos/<owner>/<repo>/dispatches` and
+      `BUILD_HOOK_TOKEN` to a PAT with `repo` scope. **There is no UI for this
+      yet**: the Team screen's Publish field still writes `netlify_build_hook`
+      through Supabase, because `deploy.ts` has not moved to the API. Until it
+      does, `build_hook` is set through `PUT /api/settings/build_hook` or
+      phpMyAdmin.
 
 ### 9. Translations cron
 - [ ] The GitHub Action becomes a server cron

@@ -1,5 +1,14 @@
 /**
- * Read published content out of Supabase and into content/*.json.
+ * Read published content out of the database and into content/*.json.
+ *
+ * TWO DATABASES, FOR AS LONG AS THERE ARE TWO
+ *
+ * MySQL when it is configured, Supabase otherwise. Not a preference: a build
+ * has to read the content from wherever the panel is writing it, and during
+ * the migration that is MySQL here and Supabase on Netlify. The live build has
+ * no DB_* variables, so it keeps reading Supabase and keeps behaving exactly
+ * as it does today -- which is the point. When the switchover happens the
+ * Supabase half of this file goes, and not before.
  *
  * Shared by `npm run db:pull` (once) and `npm run db:watch` (on a loop), so the
  * two cannot disagree about what a pull is.
@@ -18,6 +27,7 @@
 import { writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import mysql from "mysql2/promise";
 
 const OUT = "content";
 export const SECTIONS = ["home", "products", "projects", "blog", "faq", "career"];
@@ -43,7 +53,27 @@ export function readEnv() {
     env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-  return { url, key, configured: !looksMock(url) && !looksMock(key) };
+  /* MySQL. Four values, all required: a half-set connection is a typo, and
+     silently falling back to Supabase would publish the wrong content from
+     the wrong database without saying so. */
+  const pick = (name) => process.env[name] || env[name];
+  const db = {
+    host: pick("DB_HOST"),
+    port: Number(pick("DB_PORT") ?? 3306) || 3306,
+    user: pick("DB_USER"),
+    password: pick("DB_PASS"),
+    database: pick("DB_NAME"),
+  };
+  const mysqlConfigured =
+    !looksMock(db.host) && !looksMock(db.user) && !looksMock(db.password) && !looksMock(db.database);
+
+  return {
+    url,
+    key,
+    configured: !looksMock(url) && !looksMock(key),
+    db,
+    mysqlConfigured,
+  };
 }
 
 /**
@@ -67,10 +97,53 @@ const seen = new Map();
  *   after that quota was actually exhausted and the project was cut off.
  *   Timestamps for six sections are about 400 bytes — two thousand times less.
  */
-export async function pull({ log = () => {}, onlyIfChanged = false } = {}) {
-  const { url, key, configured } = readEnv();
-  if (!configured) return { ok: false, reason: "Supabase is not configured.", written: [] };
+/**
+ * A timestamp as a string that can be compared with another one.
+ *
+ * Supabase hands back an ISO string; mysql2 hands back a Date, or a string
+ * when the column is a DATETIME it decided not to parse. Comparing a Date with
+ * a string is always "changed", which would make the watcher rewrite every
+ * file every five seconds.
+ */
+const stampOf = (value) =>
+  value instanceof Date ? value.toISOString() : String(value ?? "");
 
+/** The content rows, from MySQL. */
+async function readMysql(db, onlyIfChanged) {
+  let connection;
+  try {
+    connection = await mysql.createConnection({ ...db, connectTimeout: 10_000 });
+
+    if (onlyIfChanged && seen.size > 0) {
+      const [stamps] = await connection.execute("select `key`, updated_at from content");
+      const moved = stamps.some((row) => seen.get(row.key) !== stampOf(row.updated_at));
+      if (!moved) return { ok: true, unchanged: true, rows: [] };
+    }
+
+    const [rows] = await connection.execute("select `key`, data, updated_at from content");
+    return {
+      ok: true,
+      rows: rows.map((row) => ({
+        key: row.key,
+        /* MariaDB's JSON is an alias for LONGTEXT, so mysql2 may hand back
+           either the parsed object or the text it was stored as, depending on
+           the column's declared type. Both have to end up as an object here,
+           because the next thing that happens is JSON.stringify. */
+        data: typeof row.data === "string" ? JSON.parse(row.data) : row.data,
+        updated_at: stampOf(row.updated_at),
+      })),
+    };
+  } catch (error) {
+    return { ok: false, reason: `Could not read content — ${error.message}`, rows: [] };
+  } finally {
+    /* Always, including after a parse error. A build script that leaves a
+       connection open holds the process up for the pool's idle timeout. */
+    await connection?.end().catch(() => {});
+  }
+}
+
+/** The content rows, from Supabase. */
+async function readSupabase(url, key, onlyIfChanged) {
   /* The publishable key is deliberate: content is public-read, so a build needs
      no privileged credential and nothing secret has to reach CI. */
   const supabase = createClient(url, key, {
@@ -80,17 +153,40 @@ export async function pull({ log = () => {}, onlyIfChanged = false } = {}) {
   if (onlyIfChanged && seen.size > 0) {
     const stamps = await supabase.from("content").select("key, updated_at");
     if (stamps.error) {
-      return { ok: false, reason: `Could not read content — ${stamps.error.message}`, written: [] };
+      return { ok: false, reason: `Could not read content — ${stamps.error.message}`, rows: [] };
     }
-    const moved = (stamps.data ?? []).some((row) => seen.get(row.key) !== row.updated_at);
+    const moved = (stamps.data ?? []).some(
+      (row) => seen.get(row.key) !== stampOf(row.updated_at),
+    );
     /* Nothing has changed, so there is nothing to write and nothing to say. */
-    if (!moved) return { ok: true, written: [] };
+    if (!moved) return { ok: true, unchanged: true, rows: [] };
   }
 
   const { data, error } = await supabase.from("content").select("key, data, updated_at");
+  if (error) return { ok: false, reason: `Could not read content — ${error.message}`, rows: [] };
 
-  if (error) return { ok: false, reason: `Could not read content — ${error.message}`, written: [] };
-  if (!data || data.length === 0) {
+  return {
+    ok: true,
+    rows: (data ?? []).map((row) => ({ ...row, updated_at: stampOf(row.updated_at) })),
+  };
+}
+
+export async function pull({ log = () => {}, onlyIfChanged = false } = {}) {
+  const { url, key, configured, db, mysqlConfigured } = readEnv();
+
+  if (!mysqlConfigured && !configured) {
+    return { ok: false, reason: "No database is configured.", written: [] };
+  }
+
+  const read = mysqlConfigured
+    ? await readMysql(db, onlyIfChanged)
+    : await readSupabase(url, key, onlyIfChanged);
+
+  if (!read.ok) return { ok: false, reason: read.reason, written: [] };
+  if (read.unchanged) return { ok: true, written: [] };
+
+  const data = read.rows;
+  if (data.length === 0) {
     return { ok: false, reason: "The content table is empty. Run `npm run db:push` first.", written: [] };
   }
 

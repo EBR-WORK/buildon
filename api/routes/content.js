@@ -23,6 +23,8 @@
 import { HttpError, json, must } from "../lib/http.js";
 import { all, asJson, one, rowsWithJson, transaction } from "../lib/db.js";
 import { canEditContent } from "../lib/permissions.js";
+import { later } from "../lib/notify.js";
+import { requestRebuildAndLog } from "../lib/publish.js";
 
 /** The sections the admin edits, and the only keys a write may name. */
 const SECTIONS = ["home", "products", "projects", "blog", "faq", "career"];
@@ -116,6 +118,11 @@ export default {
 
     const saved = await one("select updated_at from content where `key` = ?", [key], env);
     json(response, 200, { key, updated_at: saved.updated_at });
+
+    /* content_autopublish. After the answer, as the trigger was after the
+       write: the editor's save must not wait on an HTTP call to a host, and
+       must not fail because of one. */
+    later(() => requestRebuildAndLog(env));
   },
 
   /**
@@ -206,6 +213,11 @@ export default {
       saved[key] = row.updated_at;
     }
     json(response, 200, { updated: saved });
+
+    /* Once for the whole save, not once per section. The trigger was `for each
+       statement` for this reason: saving a page is one save whether it touches
+       one section or six, and the rebuild is the same either way. */
+    later(() => requestRebuildAndLog(env));
   },
 
   /** What this section used to say. Newest first. */
