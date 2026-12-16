@@ -1,5 +1,25 @@
-# Apache rules, so this site also serves correctly from cPanel or any other
-# Apache host. Netlify ignores this file; it costs nothing to ship.
+# Apache rules, so this site serves correctly from Hostinger or any other
+# Apache host. Netlify ignored this file; on Hostinger it is what makes every
+# page past the home page work at all.
+#
+# THE NODE APP'S OWN RULES LIVE HERE TOO, AND ARE NOT IN THIS FILE
+#
+# hPanel writes the directives that route /api to the Node app into the
+# public_html .htaccess -- the same file this one becomes. They are the
+# server's, not the repository's: they name an absolute path to a Node binary
+# and an application root, both of which belong to the account rather than to
+# the code.
+#
+# So a deploy must never overwrite an .htaccess that already has them. It does
+# not: the workflow sends this file only when there is none (--ignore-existing)
+# and always leaves the current version beside it as `.htaccess-site`, so the
+# two can be compared and merged by hand the once.
+#
+# If /api stops answering after a deploy, this is the first place to look: the
+# Passenger block has gone and needs putting back above the rules below.
+#
+# Nothing here interferes with /api by itself. The rewrite only fires when a
+# matching .html exists on disk, and there is no api/leads.html.
 #
 # WHY IT IS NEEDED
 #
@@ -18,14 +38,34 @@
   # A trailing slash first, so /about-us/ and /about-us are the same page.
   # Done as a redirect rather than a rewrite so there is one canonical URL
   # rather than two that serve identical content.
+  #
+  # The first condition is for the paths that are a page AND a folder -- see
+  # below. /mr/ has to redirect to /mr even though out/mr is a directory,
+  # because the page is mr.html and the directory only holds what is under it.
+  RewriteCond %{DOCUMENT_ROOT}/$1.html -f [OR]
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^(.+)/$ /$1 [R=301,L]
 
   # Then the .html sibling, which is the rule that makes the site work.
-  # Skipped when the request already names a real file or directory, so
-  # /_next/... assets and the locale folders are served directly.
+  # Skipped when the request already names a real file, so /_next/... assets
+  # are served directly.
+  #
+  # NOT skipped when it names a directory, and that is the whole point.
+  #
+  # A Next static export writes a route as a file and its children as a folder,
+  # so /mr is BOTH: out/mr.html is the Marathi home page and out/mr/ beside it
+  # holds every Marathi page under it -- with no index.html in it, because the
+  # index is mr.html. With a `!-d` condition here this rule did not fire for
+  # /mr, Apache served the directory, found no index, and answered 403. All
+  # four language home pages, on a site whose whole point this year was the
+  # languages.
+  #
+  # Netlify hid it: it tries the .html sibling itself before looking at a
+  # folder, which is exactly what the line below now does.
+  #
+  # A directory with no .html beside it is still served as a directory -- the
+  # third condition is what keeps that true.
   RewriteCond %{REQUEST_FILENAME} !-f
-  RewriteCond %{REQUEST_FILENAME} !-d
   RewriteCond %{REQUEST_FILENAME}.html -f
   RewriteRule ^(.*)$ /$1.html [L]
 </IfModule>

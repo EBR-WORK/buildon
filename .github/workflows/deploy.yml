@@ -136,7 +136,14 @@ jobs:
           # A static export with no index.html is a failed build that exited 0,
           # and rsyncing it would take the site down. Cheaper to notice here.
           test -f out/index.html || { echo "out/index.html is missing -- refusing to deploy."; exit 1; }
+          test -f out/.htaccess || { echo "out/.htaccess is missing -- every page but the home page would 404."; exit 1; }
           echo "out/ has $(find out -type f | wc -l) files."
+
+          # A copy under a name the main rsync will carry, so the current rules
+          # are always ON the server even when the live .htaccess is left alone
+          # below. Apache refuses to serve anything starting ".ht", so this is
+          # not readable from the web.
+          cp out/.htaccess out/.htaccess-site
 
       - name: Ship it
         env:
@@ -191,6 +198,23 @@ jobs:
             --exclude='/cgi-bin/' \
             -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
             out/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+          # .htaccess, only if the server has none.
+          #
+          # It is excluded above because hPanel writes the Node app's routing
+          # into it, and a deploy that replaced that block would take /api down
+          # -- while a deploy that never sent the file at all leaves every page
+          # past the home page 404ing, because a Next static export writes
+          # /about-us as about-us.html and Apache does not try the .html
+          # sibling on its own.
+          #
+          # --ignore-existing is both: the first deploy to a server with no
+          # .htaccess lands the rules, and every deploy after that leaves
+          # whatever is there alone. The .htaccess-site copy above is how a
+          # later change to the rules reaches somebody who has merged by hand.
+          rsync -az --itemize-changes ${DRY:+--dry-run} --ignore-existing \
+            -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
+            out/.htaccess "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
 
           if [ -n "${DRY:-}" ]; then
             echo "Dry run -- nothing was sent. Check the deletions above."

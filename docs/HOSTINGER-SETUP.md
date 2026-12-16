@@ -253,3 +253,63 @@ nothing scheduled to finish it.
 Nothing about the Gemini chain changed. Three models, in order, because the
 free tier's 20 requests a day is per project **per model**: another model
 multiplies the allowance and another key does not.
+
+---
+
+## 8. `.htaccess`, and the 403 that was waiting
+
+A Next static export writes a route as a FILE, and its router payloads as a
+FOLDER of the same name:
+
+```
+out/about-us.html          the page
+out/about-us/              __next._full.txt and friends, for client navigation
+out/mr.html                the Marathi home page
+out/mr/                    every Marathi page under it -- and no index.html
+```
+
+Netlify tries the `.html` sibling itself. Apache does not, so `public/.htaccess`
+carries a rewrite that does. That rewrite had a `!-d` condition on it, meaning
+"skip this when the request names a directory" -- and since **every** route is
+also a directory here, it skipped every page on the site. Apache would have
+served the folder, found no index in it, and answered **403 Forbidden** for
+every URL except the home page.
+
+Fixed (2026-12-16) by dropping that one condition, which is now the thing the
+rule is for: when a path is both a page and a folder, the page wins. A folder
+with no `.html` beside it is still served as a folder, and the router payloads
+inside are still reached directly, because a request that names a real file
+never gets as far as the rewrite.
+
+Worked through path by path against a real `out/` tree before and after:
+`/about-us`, `/mr`, `/hi`, `/te`, `/kn`, `/blog` and `/mr/about-us` all went
+from 403 to the right file; `/about-us/__next._full.txt`, `/favicon.ico` and
+`/404` were unchanged.
+
+### Who owns the file on the server
+
+Both of us, which is why the deploy treats it carefully.
+
+hPanel writes the directives that route `/api` to the Node app into the
+`public_html` `.htaccess` -- the same file. They name an absolute path to a
+Node binary and an application root, so they belong to the account, not the
+repository.
+
+So the deploy:
+
+- **excludes** `.htaccess` from the main sync, so a deploy can never wipe the
+  Node app's block;
+- sends it **only if the server has none** (`--ignore-existing`), so a fresh
+  `public_html` gets working rules without anybody doing anything;
+- always leaves the current rules beside it as **`.htaccess-site`**, so a later
+  change reaches a server whose `.htaccess` has been merged by hand. Apache
+  refuses to serve anything beginning `.ht`, so that copy is not readable from
+  the web.
+
+**The one manual step.** If the Node app was set up before the first deploy,
+`public_html/.htaccess` already exists and ours will not be sent. Open it,
+and paste the contents of `.htaccess-site` below the Passenger block. Do it
+once; after that the two coexist.
+
+If `/api` stops answering after a deploy, that block has gone and needs putting
+back. If every page but the home page 404s or 403s, the rules below it have.

@@ -328,6 +328,12 @@ Before it can be:
       always runs the workflow from there, whatever branch the work is on — on
       a branch the API answers 204 and nothing happens.
 - [ ] The repository secrets below.
+- [x] `.htaccess` (2026-12-16) — the rewrite that makes every page past the
+      home page work had a `!-d` condition, and every route in a Next export is
+      also a directory, so it skipped the whole site. Apache would have
+      answered 403 everywhere but `/`. Fixed, and the deploy now sends the file
+      only when the server has none, because hPanel writes the Node app's
+      routing into the same file. See section 8 of HOSTINGER-SETUP.md.
 - [ ] One `dry_run` from the Actions tab, to read the deletion list before
       `--delete` meets a real `public_html`. The excludes protect `uploads/`,
       `.htaccess`, `.well-known/` and `cgi-bin/`; that list is the only thing
