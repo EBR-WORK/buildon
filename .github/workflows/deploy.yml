@@ -164,6 +164,54 @@ jobs:
 
           echo "Every required secret is set."
 
+      - name: A way through to the database
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+        run: |
+          set -euo pipefail
+          # WHY A TUNNEL
+          #
+          # The build reads the content out of MySQL, and MySQL sits behind the
+          # host's own firewall: a connection from an address not on its list is
+          # dropped rather than refused, so it arrives here as ETIMEDOUT after a
+          # long wait. A GitHub runner gets a different address on every run, so
+          # no list can ever have it on it.
+          #
+          # The alternative was opening the database to every address on the
+          # internet with the password as the only gate. This keeps it shut: the
+          # way in stays the server, which we already reach by ssh to deploy,
+          # and the forwarded port lives for the length of this job and nowhere
+          # else.
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # -f -N: go to the background, run no command, just forward. 13306
+          # rather than 3306 so nothing here can quietly talk to a local MySQL
+          # instead and look like it worked.
+          #
+          # ExitOnForwardFailure is what makes this honest: without it ssh
+          # reports success when the forward failed, and the build then spends
+          # its minutes timing out against a port with nothing behind it.
+          ssh -f -N \
+            -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
+            -p "$SSH_PORT" -i ~/.ssh/deploy \
+            -L 13306:"$DB_HOST":3306 \
+            "$SSH_USER@$SSH_HOST"
+
+          # Proved, not assumed. Bash opens the socket itself; if nothing is
+          # listening this fails here, naming the tunnel, instead of failing
+          # later inside a build step that will blame the database.
+          timeout 10 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/13306' \
+            || { echo "The tunnel is not carrying anything on 13306."; exit 1; }
+          echo "The database is reachable on 127.0.0.1:13306."
+
       - run: npm ci
 
       - name: Build
@@ -171,7 +219,13 @@ jobs:
           # db-pull reads these and writes content/*.json. All four or none:
           # half a connection falls back to Supabase, which during the
           # migration is a different database with different content.
-          DB_HOST: ${{ secrets.DB_HOST }}
+          #
+          # Not secrets.DB_HOST: the step above forwarded the database to a
+          # local port, and this is that tunnel's end. Only the host and port
+          # differ -- the name, user and password are the same values, because
+          # it is the same database.
+          DB_HOST: 127.0.0.1
+          DB_PORT: 13306
           DB_NAME: ${{ secrets.DB_NAME }}
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASS: ${{ secrets.DB_PASS }}

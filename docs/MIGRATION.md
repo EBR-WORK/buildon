@@ -531,6 +531,22 @@ Two things the Action was missing and would have failed quietly on:
   dispatched with `GITHUB_TOKEN` does not run — GitHub refuses it to stop a
   workflow triggering itself, and refuses it silently: 204, and no run.
 
+### The build reaches the database through the server (2026-12-17)
+
+MySQL is behind the host's firewall. A connection from an address not on its
+list is dropped rather than refused, so the build saw `ETIMEDOUT` after a long
+wait — and a GitHub runner gets a different address every run, so no list can
+ever hold it.
+
+The deploy now opens an ssh tunnel to the server first (`-L 13306:DB_HOST:3306`)
+and builds against `127.0.0.1:13306`. The database stays shut to the internet;
+the way in is the server, which the deploy already reaches by ssh. The port is
+13306, not 3306, so nothing can quietly talk to a local MySQL and look like it
+worked, and `ExitOnForwardFailure` plus a socket check mean a failed forward
+fails the step rather than the build.
+
+The alternative — opening remote MySQL to any host, with the password as the
+only gate — was deliberately not taken.
 ### 10. Settings
 - [ ] Add `DB_*`, `UPLOADS_DIR`, `SIGNING_SECRET`, `API_SERVICE_TOKEN`,
       `MAIL_*`, `ODOO_WEBHOOK_URL`
