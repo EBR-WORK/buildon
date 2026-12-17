@@ -23,12 +23,16 @@
 
 import { pull } from "./lib/pull.mjs";
 
+/* The banner says "the database", not "Supabase". It said Supabase until the
+   content moved, and pull.mjs picks MySQL whenever DB_* is set -- a dev tool
+   naming the wrong database is how an afternoon goes looking in the wrong
+   place. */
 const EVERY_MS = Number(process.env.DB_WATCH_INTERVAL ?? 5000);
 
 const stamp = () =>
   new Date().toLocaleTimeString("en-GB", { hour12: false });
 
-console.log(`Watching Supabase for content changes — every ${EVERY_MS / 1000}s. Ctrl-C to stop.\n`);
+console.log(`Watching the database for content changes — every ${EVERY_MS / 1000}s. Ctrl-C to stop.\n`);
 
 /* Remembered so the same outage is not reported on every tick: a dev server
    left running overnight should not produce a thousand identical lines. */
