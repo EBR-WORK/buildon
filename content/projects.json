@@ -1,4 +1,5 @@
 {
+  "readMore": "Read More >",
   "items": [
     {
       "id": "aparna-one-hyderabad",
@@ -6,7 +7,7 @@
       "name": "Aparna One, Hyderabad",
       "slug": "aparna-one-hyderabad",
       "image": "/projects/mask-group-29.webp",
-      "title": "Aparna One - Hyderabad",
+      "title": "Aparna One - Hyderabad demo",
       "cardBody": "Aparna One is a project of ultra luxurious residential gated community flats for sale in Shaikpet, Hyderabad. These magnificent smart apartments are the perfect combination of class",
       "paragraphs": [
         [
@@ -459,6 +460,5 @@
         ]
       ]
     }
-  ],
-  "readMore": "Read More >"
+  ]
 }

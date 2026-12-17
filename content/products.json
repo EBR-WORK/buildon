@@ -1,5 +1,6 @@
 {
-  "intro": "Explore our range of products.",
+  "heading": "Finest quality Gypsum products in India. ",
+  "intro": "Explore our range of products. ",
   "items": [
     {
       "id": "gypsum-plaster-one-coat",
@@ -118,6 +119,5 @@
       ],
       "cardBody": "Buildon Bondit Plaster BOND+ is high-performance bonding agent for gypsum and sand cement…."
     }
-  ],
-  "heading": "Finest quality Gypsum products in India."
+  ]
 }
