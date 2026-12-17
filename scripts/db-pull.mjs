@@ -13,7 +13,7 @@
  * watcher alongside it.
  */
 
-import { pull } from "./lib/pull.mjs";
+import { closeContent, pull } from "./lib/pull.mjs";
 
 const soft = process.argv.includes("--soft");
 
@@ -55,3 +55,8 @@ if (!ok) {
       : `\n${written.length} file(s) updated. Commit them to publish.`,
   );
 }
+
+/* The read now keeps its connection, so this script has to let go of it or
+   the open socket holds the event loop and `npm run build` never reaches the
+   next command. The watcher, which does not exit, never calls this. */
+await closeContent();

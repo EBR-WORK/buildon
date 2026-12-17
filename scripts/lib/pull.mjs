@@ -109,11 +109,57 @@ const seen = new Map();
 const stampOf = (value) =>
   value instanceof Date ? value.toISOString() : String(value ?? "");
 
+/**
+ * One pool for the life of the process, rather than a connection per read.
+ *
+ * This is here because of a cap, and the cap is low. The account is allowed
+ * 500 MySQL connections an hour, counted across everything using the
+ * credentials -- the panel's API on the server, every build, every script.
+ * The watcher behind `npm run dev` reads once every five seconds, and when
+ * each read opened its own connection that was 720 an hour on its own. A dev
+ * server left running for about forty minutes spent the whole account's
+ * budget, and then nothing could connect: the panel answered 500, and a
+ * deploy could not read content and refused to ship.
+ *
+ * It did not show up on Supabase because PostgREST is HTTP. A request is a
+ * request there; here a request is a connection, and connections are rationed.
+ *
+ * So: one pool, one connection, reused for as long as the process lives. The
+ * watcher now costs one connection a session instead of 720 an hour, and a
+ * build costs one instead of two.
+ *
+ * `idleTimeout` is deliberately below the server's `wait_timeout` of 20
+ * seconds. Left longer, the server would close an idle connection first and
+ * the pool would hand out a dead one; closing ours at ten seconds means the
+ * pool is always the one that decides.
+ */
+let pool = null;
+
+const poolFor = (db) =>
+  (pool ??= mysql.createPool({
+    ...db,
+    connectTimeout: 10_000,
+    connectionLimit: 1,
+    maxIdle: 1,
+    idleTimeout: 10_000,
+  }));
+
+/**
+ * Let go of it, so a one-shot script can exit.
+ *
+ * An open pool holds a socket, and a socket holds the event loop: `db-pull`
+ * would print its line and then sit there. The watcher never calls this.
+ */
+export async function closeContent() {
+  const open = pool;
+  pool = null;
+  await open?.end().catch(() => {});
+}
+
 /** The content rows, from MySQL. */
 async function readMysql(db, onlyIfChanged) {
-  let connection;
   try {
-    connection = await mysql.createConnection({ ...db, connectTimeout: 10_000 });
+    const connection = poolFor(db);
 
     if (onlyIfChanged && seen.size > 0) {
       const [stamps] = await connection.execute("select `key`, updated_at from content");
@@ -135,11 +181,12 @@ async function readMysql(db, onlyIfChanged) {
       })),
     };
   } catch (error) {
+    /* The pool is kept. A failed read is usually the network or the hourly cap,
+       neither of which is mended by throwing the pool away -- and the watcher
+       calling this every five seconds would then build a new one every five
+       seconds, which is the thing this pool exists to stop. mysql2 retires a
+       connection that actually died and opens the next one itself. */
     return { ok: false, reason: `Could not read content — ${why(error)}`, rows: [] };
-  } finally {
-    /* Always, including after a parse error. A build script that leaves a
-       connection open holds the process up for the pool's idle timeout. */
-    await connection?.end().catch(() => {});
   }
 }
 
