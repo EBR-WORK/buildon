@@ -165,9 +165,17 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         <p className="text-[15px] leading-relaxed text-ink-500">
           {reason ?? "The API did not answer."}
         </p>
+        {/* Both halves name the thing to actually go and do, which is why the
+            production one does not say hPanel any more: the host turned out to
+            be LiteSpeed on CloudLinux, where the app is started by the
+            Passenger block at the top of public_html/.htaccess and hPanel has
+            no part in it. Sending somebody to a screen that cannot help is
+            worse than sending them nowhere. */}
         <p className="mt-3 text-[15px] leading-relaxed text-ink-500">
           In development, start it with <code className="text-ink-900">npm run api</code>.
-          In production, check the Node app in hPanel.
+          In production, restart it with{" "}
+          <code className="text-ink-900">touch ~/api/tmp/restart.txt</code> over SSH, and read{" "}
+          <code className="text-ink-900">~/api/stderr.log</code> if it does not come back.
         </p>
       </Shell>
     );
