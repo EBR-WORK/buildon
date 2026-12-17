@@ -87,7 +87,11 @@ export default function EnquiryForm({
      copy for all three languages. The Marathi page painted Marathi labels from
      its markup and React put the English back the moment it hydrated. The
      dictionary is read at render, so it cannot disagree with the URL. */
-  const t = getDictionary(localeOf(usePathname() ?? "/")).enquiry;
+  /* Read once, at the top: there is an early return further down, and a hook
+     called after it runs in a different order on the two paths. */
+  const path = usePathname() ?? "/";
+  const locale = localeOf(path);
+  const t = getDictionary(locale).enquiry;
 
   const [status, setStatus] = useState<"idle" | "sending" | "sent">("idle");
 
@@ -380,14 +384,48 @@ export default function EnquiryForm({
     <form
       name={ENQUIRY_FORM}
       method="POST"
+      /**
+       * Where the browser posts when our own code does not.
+       *
+       * This is the no-JavaScript path, and it was broken by the move off
+       * Netlify rather than by anything here. The form has always carried
+       * `method="POST"` with no action, which posts to the current URL —
+       * Netlify's form handler intercepted that and filed the submission.
+       * Apache does not: a POST to a static .html simply serves the file
+       * back, and the enquiry went nowhere, silently, under a comment saying
+       * it still arrived.
+       *
+       * So it names the endpoint outright. The API accepts a form-encoded
+       * body on this one route and answers a browser with a 303 to
+       * /enquiry-received instead of with JSON.
+       *
+       * Everything below still runs on the ordinary path: handleSubmit
+       * validates, calls preventDefault, and posts as JSON with the fields
+       * JavaScript can add — the branch id, the visitor's city, the page they
+       * were on. Without it the server fills in what it can from the names
+       * alone, which is less, and is the point: less is not nothing.
+       */
+      action={`${(process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "")}/api/public/enquiries`}
       onSubmit={handleSubmit}
       noValidate
       className={className}
     >
-      {/* Carried so a submission still arrives if the POST above never runs
-          — JavaScript blocked, or a browser that falls back to a plain
-          form submit. Netlify matches it to the hidden definition. */}
+      {/* Netlify matched this to the hidden definition in NetlifyForms.tsx.
+          Nothing reads it now — the action above is where a plain submit
+          goes — and it is left in place rather than removed in the same
+          change that fixes the path it belonged to. */}
       <input type="hidden" name="form-name" value={ENQUIRY_FORM} />
+      {/* So the 303 lands on the thank-you page in the language being read.
+          The server checks it against the four it knows rather than trusting
+          it: a value off a form that reaches a Location header unchecked is
+          an open redirect. */}
+      <input type="hidden" name="locale" value={locale} />
+      {/* Which of the three places on the site it came from. handleSubmit
+          sets these on the JSON path; a plain submit has only what is in the
+          markup, and the office reads `source` to tell a quote request from a
+          contact-page enquiry. */}
+      <input type="hidden" name="source" value={source ?? "Page form"} />
+      <input type="hidden" name="page" value={path} />
       <Filled
         name="name"
         idPrefix={idPrefix}

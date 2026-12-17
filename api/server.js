@@ -200,6 +200,8 @@ const server = createServer((request, response) => {
     return;
   }
 
+  /* The request goes in too, so an error can be answered as a page when a
+     browser posted a form rather than our own code posting JSON. */
   handle(response, async () => {
     const route = match(request.method, url.pathname);
     if (!route) throw new HttpError(404, "No such endpoint.");
@@ -238,7 +240,7 @@ const server = createServer((request, response) => {
         : {};
 
     await route.handler(request, response, { env, actor, input });
-  });
+  }, request);
 });
 
 server.listen(PORT, () => {

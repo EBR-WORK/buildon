@@ -17,7 +17,7 @@
  * than "must not".
  */
 
-import { HttpError, json } from "../lib/http.js";
+import { HttpError, isFormPost, json } from "../lib/http.js";
 import { all, one, run } from "../lib/db.js";
 import { later, pushToOdoo } from "../lib/notify.js";
 
@@ -37,6 +37,12 @@ const LIMITS = {
 };
 
 const trimmed = (value) => (typeof value === "string" ? value.trim() : "");
+
+/* The four translated trees, for the one place a value off a form decides
+   where a browser is sent next. An allow-list because it ends up in a
+   Location header: anything echoed there unchecked is an open redirect, which
+   turns our own domain into a way to launder somebody else's link. */
+const LOCALES = new Set(["mr", "hi", "te", "kn"]);
 
 export default {
   /**
@@ -137,6 +143,21 @@ export default {
       const wanted = Number(input.placeId ?? input.place_id);
       const rows = await all("select id from places where id = ? and active = 1", [wanted], env);
       placeId = rows.length ? wanted : null;
+    } else if (trimmed(input.branch)) {
+      /* By NAME, for a submission that had no JavaScript to turn the chosen
+         branch into an id. The dropdown sends a name either way; the page
+         normally looks the id up from the branch list it already loaded, and
+         a browser submitting the form itself has not loaded anything.
+
+         Matched, not trusted, exactly as above -- and an unmatched name
+         leaves place_id null, which is what "Other / not listed" does on the
+         ordinary path too. */
+      const rows = await all(
+        "select id from places where name = ? and active = 1 limit 1",
+        [trimmed(input.branch)],
+        env,
+      );
+      placeId = rows.length ? rows[0].id : null;
     }
 
     const result = await run(
@@ -179,7 +200,21 @@ export default {
       env,
     );
 
-    json(response, 201, { ok: true });
+    /* A browser that posted the form itself has no code waiting to read JSON,
+       so it gets sent somewhere that says what happened. See the note on the
+       form's own `action`: this path exists for a visitor whose JavaScript did
+       not run, and 303 is the status that turns a POST into a GET -- so a
+       reload of the page they land on does not send the enquiry again. */
+    if (isFormPost(request)) {
+      const locale = LOCALES.has(trimmed(input.locale)) ? trimmed(input.locale) : "";
+      const site = (env.SITE_URL || "https://buildon.co.in").replace(/\/$/, "");
+      response.writeHead(303, {
+        Location: `${site}${locale ? `/${locale}` : ""}/enquiry-received`,
+      });
+      response.end();
+    } else {
+      json(response, 201, { ok: true });
+    }
 
     /* Odoo, after the visitor has been answered.
      *

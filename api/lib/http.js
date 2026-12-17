@@ -56,8 +56,25 @@ export function body(request, limit = 1_000_000) {
     request.on("end", () => {
       if (size > limit) return;
       if (!chunks.length) return resolve({});
+      const text = Buffer.concat(chunks).toString("utf8");
+
+      /* A browser's own form post, which is the one request here that is not
+         made by our code. It arrives when JavaScript did not run -- blocked,
+         or failed to load -- and the enquiry form falls back to submitting
+         itself. Every value is a string, which is what the handler already
+         expects from JSON forms too: it trims and Number()s its own way.
+
+         Checked by content type rather than by trying JSON and falling back,
+         because "name=Sita&..." is not a parse error JSON would report
+         usefully -- it is a different format, and guessing between them is
+         how a malformed JSON body silently becomes one field called the
+         whole document. */
+      if (/^application\/x-www-form-urlencoded/i.test(request.headers["content-type"] ?? "")) {
+        return resolve(Object.fromEntries(new URLSearchParams(text)));
+      }
+
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        resolve(JSON.parse(text));
       } catch {
         reject(new HttpError(400, "That is not JSON."));
       }
@@ -65,6 +82,17 @@ export function body(request, limit = 1_000_000) {
     request.on("error", reject);
   });
 }
+
+/**
+ * Did this request come from a browser submitting a form itself?
+ *
+ * The answer changes what an endpoint should ANSWER with, not what it should
+ * do: a browser on this path has no code to read JSON back, so it needs a
+ * redirect to somewhere that says what happened. Only the public enquiry
+ * endpoint cares, and it asks here rather than matching the header itself.
+ */
+export const isFormPost = (request) =>
+  /^application\/x-www-form-urlencoded/i.test(request.headers["content-type"] ?? "");
 
 /** An error with a status. Anything else becomes a 500 and is logged. */
 export class HttpError extends Error {
@@ -134,22 +162,59 @@ export function must(allowed, message = "You cannot do that.") {
  * them. Everything else becomes a 500 with none, because an unexpected error
  * says things about the inside of the server that the outside need not hear.
  */
-export async function handle(response, work) {
+export async function handle(response, work, request = null) {
+  /* A browser that posted a form itself is shown a page, not a JSON body.
+     Everything else -- which is to say every request our own code makes --
+     keeps the JSON it has always had.
+
+     English only, and deliberately not translated: this is a sentence for the
+     rare visitor whose JavaScript did not run AND who then typed something
+     the form would have caught. Putting the five translations of it in the
+     API would mean the same copy living in two repositories, and the first
+     time somebody edited one of them the other would be wrong for months. */
+  const asPage = request && isFormPost(request);
+
+  const fail = (status, message) => {
+    if (!asPage) return json(response, status, { error: message });
+    response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+    response.end(
+      [
+        "<!doctype html><meta charset=utf-8>",
+        "<title>That did not send</title>",
+        "<style>body{font:16px/1.6 system-ui,sans-serif;margin:3rem auto;max-width:34rem;padding:0 1rem}</style>",
+        "<h1>That did not send</h1>",
+        `<p>${escapeHtml(message)}</p>`,
+        "<p><a href=\"javascript:history.back()\">Go back and try again</a>, ",
+        "or email us and we will pick it up from there.</p>",
+      ].join("\n"),
+    );
+  };
+
   try {
     await work();
   } catch (error) {
     if (error instanceof HttpError) {
-      json(response, error.status, { error: error.message });
+      fail(error.status, error.message);
       return;
     }
     if (error instanceof Refused || error?.refused) {
-      json(response, 403, { error: error.message });
+      fail(403, error.message);
       return;
     }
     console.error(error);
-    json(response, 500, { error: "Something went wrong." });
+    fail(500, "Something went wrong.");
   }
 }
+
+/* The message above is ours, not the visitor's -- but it is built from one a
+   handler wrote, and a handler is free to quote a field back. Escaped rather
+   than trusted, because "rather than trusted" costs four replacements. */
+const escapeHtml = (value) =>
+  String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
 /**
  * A very small router.
