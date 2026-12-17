@@ -34,17 +34,48 @@ console.log(`Watching Supabase for content changes — every ${EVERY_MS / 1000}s
    left running overnight should not produce a thousand identical lines. */
 let lastProblem = null;
 
+/**
+ * Backing off when the database is refusing, instead of asking anyway.
+ *
+ * The account is allowed 500 MySQL connections an hour, and when that runs out
+ * every connection is refused until the hour turns over. A watcher that keeps
+ * asking every five seconds through that is 720 more refusals an hour, for a
+ * database that has already said no -- and it is asking on behalf of a person
+ * who has gone to make tea.
+ *
+ * It is a reconnection that costs, not this file's poll: the pool in pull.mjs
+ * holds one connection and reuses it, so a working watcher does not spend the
+ * budget at all. This is for when that connection is gone and a new one is
+ * what is being refused.
+ *
+ * Doubling from half a minute to ten, which is the shape of the problem: the
+ * things that cause it -- an hourly cap, a network away, a database restarting
+ * -- are all measured in minutes, and none is helped by being asked sooner.
+ */
+const BACKOFF_FROM = 30_000;
+const BACKOFF_TO = 600_000;
+let backoff = 0;
+let quietUntil = 0;
+
 async function tick() {
+  if (Date.now() < quietUntil) return;
+
   try {
     const { ok, reason, written } = await pull({ onlyIfChanged: true });
 
     if (!ok) {
+      backoff = backoff === 0 ? BACKOFF_FROM : Math.min(backoff * 2, BACKOFF_TO);
+      quietUntil = Date.now() + backoff;
       if (reason !== lastProblem) {
         console.warn(`${stamp()}  ${reason}`);
+        console.warn(`${stamp()}  asking again in ${backoff / 1000}s`);
         lastProblem = reason;
       }
       return;
     }
+
+    backoff = 0;
+    quietUntil = 0;
 
     if (lastProblem) {
       console.log(`${stamp()}  reading the database again`);
@@ -56,10 +87,15 @@ async function tick() {
     }
   } catch (error) {
     /* A thrown error here is usually the network going away mid-request. Worth
-       one line, never worth stopping the watcher an editor is relying on. */
+       one line, never worth stopping the watcher an editor is relying on --
+       and backed off the same way, because a thrown one costs what a returned
+       one costs. */
+    backoff = backoff === 0 ? BACKOFF_FROM : Math.min(backoff * 2, BACKOFF_TO);
+    quietUntil = Date.now() + backoff;
     const message = error instanceof Error ? error.message : String(error);
     if (message !== lastProblem) {
       console.warn(`${stamp()}  ${message}`);
+      console.warn(`${stamp()}  asking again in ${backoff / 1000}s`);
       lastProblem = message;
     }
   }
