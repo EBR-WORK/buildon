@@ -102,6 +102,21 @@ export async function requestRebuild(env, now = new Date()) {
 }
 
 /**
+ * Is this hook GitHub's dispatch endpoint?
+ *
+ * By host, not by a substring of the whole URL: a Netlify hook with
+ * `api.github.com` sitting in its query string is not GitHub, and a check
+ * that cannot tell the difference sends the wrong body to both.
+ */
+function isGitHub(url) {
+  try {
+    return new URL(url).hostname === "api.github.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The call itself. Never throws.
  *
  * Shared by the automatic ask and the Publish button, so the two cannot send
@@ -127,15 +142,30 @@ async function post(url, env) {
         "User-Agent": "buildon-api",
         Accept: "application/vnd.github+json",
       },
-      /* `trigger_title` is what Netlify shows in its deploy log, and the
-         difference between a mystery build and an obvious one. The other two
-         are for anything else that reads a body -- `event_type` is the one a
-         GitHub repository_dispatch matches on. */
-      body: JSON.stringify({
-        trigger: "content-changed",
-        trigger_title: "Published from the admin panel",
-        event_type: "content-changed",
-      }),
+      /* Two hosts, two bodies, and they are not interchangeable.
+
+         GitHub's dispatch endpoint permits `event_type` and `client_payload`
+         and REFUSES anything else outright: 422, "not permitted keys", and no
+         build. Netlify's hook is the opposite -- it ignores what it does not
+         know and shows `trigger_title` in its deploy log, which is the
+         difference between a mystery build and an obvious one.
+
+         So the body follows the host rather than trying to please both. The
+         `ref` matters: the workflow reads `client_payload.ref` to decide what
+         to build, and without it falls back to a repository variable -- which
+         is how a dispatch quietly builds the wrong branch. */
+      body: JSON.stringify(
+        isGitHub(url)
+          ? {
+              event_type: "content-changed",
+              ...(env.BUILD_BRANCH ? { client_payload: { ref: env.BUILD_BRANCH } } : {}),
+            }
+          : {
+              trigger: "content-changed",
+              trigger_title: "Published from the admin panel",
+              event_type: "content-changed",
+            },
+      ),
       signal: AbortSignal.timeout(15_000),
     });
 
