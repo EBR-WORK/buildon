@@ -103,6 +103,67 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Is everything it needs actually set
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+        run: |
+          set -euo pipefail
+
+          # BEFORE the build, not after it, and that order is the whole point.
+          #
+          # This check used to live in "Ship it", which runs last. With the SSH
+          # secrets set and the DB ones missing, every step in between still
+          # succeeded: db-pull --soft does not fail when it cannot reach a
+          # database, it warns and builds from the committed content/*.json
+          # instead. So the build produced a real site made of whatever content
+          # was last committed to that branch, "Did it build anything" found an
+          # index.html and was satisfied, and rsync --delete put it over the
+          # live public_html. A green deploy of stale content.
+          #
+          # Half-configured is the state this is for. It happens on the way to
+          # being configured, which is exactly when nobody is watching the log.
+          missing=""
+          for name in DB_HOST DB_NAME DB_USER DB_PASS \
+                      SSH_HOST SSH_PORT SSH_USER SSH_KEY DEPLOY_PATH; do
+            [ -z "${!name}" ] && missing="$missing $name"
+          done
+
+          if [ -n "$missing" ]; then
+            echo "Not deploying. These are not set:"
+            for name in $missing; do echo "   $name"; done
+            echo
+            echo "Settings -> Secrets and variables -> Actions."
+            echo "DB_* and SSH_* belong in together: with one half set this"
+            echo "would build from committed files and ship it as if it were"
+            echo "the database's content."
+            exit 1
+          fi
+
+          # A WARNING, not a refusal, and the difference is worth stating.
+          #
+          # Without a translation key the build still applies the cache -- the
+          # 18,000 rows already in MySQL -- so Marathi, Hindi, Telugu and
+          # Kannada pages come out translated. Only sentences changed since the
+          # last run stay English, and the next run with a key picks them up.
+          # Degraded, recoverable, and no reason to refuse a deploy.
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$AZURE_TRANSLATOR_KEY" ]; then
+            echo "::warning::No GEMINI_API_KEY or AZURE_TRANSLATOR_KEY. Cached"
+            echo "::warning::translations still apply; anything edited since the"
+            echo "::warning::last build will deploy in English."
+          fi
+
+          echo "Every required secret is set."
+
       - run: npm ci
 
       - name: Build
@@ -159,13 +220,8 @@ jobs:
           DRY: ${{ inputs.dry_run && '1' || '' }}
         run: |
           set -euo pipefail
-          for name in SSH_HOST SSH_PORT SSH_USER SSH_KEY DEPLOY_PATH; do
-            if [ -z "${!name}" ]; then
-              echo "$name is not set -- add it in Settings -> Secrets and variables -> Actions."
-              exit 1
-            fi
-          done
-
+          # Checked in the first step instead, before anything is built. Two
+          # copies of one rule is two places for it to go out of step.
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
           chmod 600 ~/.ssh/deploy
