@@ -485,9 +485,14 @@ Before it can be:
       shell. LiteSpeed reads Passenger directives out of `.htaccess` and starts
       the app itself. `/api/health` answers `{"ok":true}`. See section 2 of
       HOSTINGER-SETUP.md.
-- [ ] **A deploy does not update `api/`.** The workflow sends `out/` and
-      nothing else, so an API change goes out by hand today. Worth wiring into
-      the workflow; not done, and not done silently.
+- [x] **A deploy updates `api/` too** (2026-12-17). The workflow's second
+      rsync sends `api/`, installs dependencies only when `package.json`
+      changed, and touches `tmp/restart.txt`. `.env`, `node_modules/`,
+      `tmp/` and the logs are excluded from `--delete`, because the first
+      three live only on the server and the last is the only record of what
+      the app did. Note that `repository_dispatch` runs the workflow from the
+      DEFAULT branch, and `deploy.yml` is not on `main` yet — so this reaches
+      an auto-publish build only once the branch is merged.
 - [ ] Set `build_hook` to
       `https://api.github.com/repos/<owner>/<repo>/dispatches` and
       `BUILD_HOOK_TOKEN` to a PAT with `repo` scope. The Team screen's Publish

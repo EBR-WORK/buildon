@@ -277,3 +277,81 @@ jobs:
           else
             echo "Deployed $(date -u +%FT%TZ)."
           fi
+
+      - name: Ship the API
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          # Where the Node app lives. Deliberately not under DEPLOY_PATH: that
+          # is public_html, and the API's source and its .env must not be
+          # reachable from the web. A relative path lands in the home
+          # directory, which is where it is.
+          API_PATH: ${{ secrets.API_PATH || 'api' }}
+          DRY: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          set -euo pipefail
+          # The key was written by the step above. This one only ever runs
+          # after it, so there is nothing to set up again.
+
+          # WHY THIS STEP EXISTS
+          #
+          # It did not, at first. The deploy sent `out/` and nothing else, so
+          # every change under api/ went out by hand over ssh -- and a change
+          # that goes out by hand is a change that gets forgotten. The
+          # connection-pool fix sat in the repository, deployed, and running
+          # nowhere, which is the worst of the three states to be in.
+          #
+          # WHAT MUST SURVIVE --delete
+          #
+          #   .env           the server's own, holding the live credentials.
+          #                  It is gitignored, so it is NOT among the files we
+          #                  send: without this exclude --delete removes it,
+          #                  and the app loses its way to the database.
+          #   node_modules/  installed on the server, for the server's node.
+          #   package-lock.json  written by that install. api/ in the
+          #                  repository has no lock of its own.
+          #   tmp/           Passenger's restart file lives here.
+          #   *.log          the app's own stderr, which is the only record
+          #                  there is of what it did.
+          rsync -az --delete --itemize-changes ${DRY:+--dry-run} \
+            --exclude='/.env' \
+            --exclude='/node_modules/' \
+            --exclude='/package-lock.json' \
+            --exclude='/.deployed-package.json' \
+            --exclude='/tmp/' \
+            --exclude='*.log' \
+            -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
+            api/ "$SSH_USER@$SSH_HOST:$API_PATH/"
+
+          if [ -n "${DRY:-}" ]; then
+            echo "Dry run -- the API was not sent, and not restarted."
+            exit 0
+          fi
+
+          # Dependencies, and only when they changed. `npm install` on shared
+          # hosting is slow and spends the account's resources, and api/ has
+          # no lock in the repository to run `npm ci` against -- so the last
+          # package.json that was installed is kept beside it and compared.
+          #
+          # The node path must match PassengerNodejs in public_html/.htaccess
+          # exactly. Installing native modules under one version and running
+          # them under another is how mysql2 starts failing at runtime with
+          # nothing in the deploy log to show for it.
+          ssh -p "$SSH_PORT" -i ~/.ssh/deploy "$SSH_USER@$SSH_HOST" \
+            "API_PATH='$API_PATH' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$HOME/$API_PATH"
+          if ! cmp -s package.json .deployed-package.json; then
+            echo "api dependencies changed -- installing"
+            PATH="/opt/alt/alt-nodejs20/root/usr/bin:$PATH" npm install --omit=dev --no-audit --no-fund
+            cp package.json .deployed-package.json
+          else
+            echo "api dependencies unchanged -- nothing to install"
+          fi
+          # Passenger watches this file. Touching it makes the NEXT request
+          # start a new process; it does not kill the one serving now.
+          mkdir -p tmp && touch tmp/restart.txt
+          echo "api restarted"
+          REMOTE
+

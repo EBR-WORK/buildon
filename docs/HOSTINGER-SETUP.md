@@ -181,19 +181,34 @@ touch ~/api/tmp/restart.txt
 The next request starts a new process. Checked: the pid changed and
 `/api/health` kept answering through it.
 
-### A deploy does not update the API
+### A deploy updates the API as well
 
-The workflow sends `out/` and nothing else, so changing anything under `api/`
-in the repository does not change what is running. Until that is wired up, a
-change goes out by hand:
+It did not, at first — the workflow sent `out/` and nothing else, and every
+API change went out by hand. Since 2026-12-17 the **Ship the API** step sends
+`api/` to `~/api`, installs dependencies only when `package.json` changed, and
+touches `tmp/restart.txt` so the next request starts a new process.
+
+Four things are excluded from its `--delete`, and each for its own reason:
+
+| | |
+|---|---|
+| `.env` | the server's own, with the live credentials. Gitignored, so it is not among the files sent — without the exclude, `--delete` would remove it. |
+| `node_modules/`, `package-lock.json` | installed on the server, for the server's node. `api/` has no lock in the repository. |
+| `tmp/` | where Passenger's restart file lives. |
+| `*.log` | the app's stderr, the only record of what it did. |
+
+The node used for the install is `/opt/alt/alt-nodejs20/root/usr/bin/npm`, and
+it has to stay in step with `PassengerNodejs` in `public_html/.htaccess`.
+Installing a native module under one version and running it under another is
+how `mysql2` starts failing at runtime with nothing in the deploy log.
+
+By hand is still possible, and is what to use when only the server's copy
+needs correcting:
 
 ```
 tar -cz --exclude=node_modules --exclude=.env -C api . |
   ssh -p 65002 -i ~/.ssh/buildon_hostinger u457310677@<host>     'tar -xz -C ~/api && touch ~/api/tmp/restart.txt'
 ```
-
-`--exclude=.env` matters: the server's `.env` is not the development one and
-must not be overwritten by it.
 
 ### Checked after setting it up
 
