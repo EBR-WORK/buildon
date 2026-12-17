@@ -402,7 +402,7 @@ accepts these two messages is the one thing only `MAIL_WEBAPP_URL` can settle.
       in `.env.local` nothing is sent**, and each path says so in the log
       rather than failing quietly.
 
-### 8. Auto-publish — BUILT, NOT YET SWITCHED ON (2026-12-16)
+### 8. Auto-publish — DEPLOYING, HOOK NOT YET SET (2026-12-17)
 
 The `content_autopublish` trigger is `api/lib/publish.js`, called after a
 content save. Same shape as before: a save asks for a rebuild, at most once per
@@ -430,21 +430,61 @@ the old site. Setting `build_hook` is the switchover.
 
 Before it can be:
 
-- [ ] `deploy.yml` has to be on the **default branch**. `repository_dispatch`
-      always runs the workflow from there, whatever branch the work is on — on
-      a branch the API answers 204 and nothing happens.
-- [ ] The repository secrets below.
+- [x] `deploy.yml` has to be on the **default branch** (2026-12-17).
+      `repository_dispatch` always runs the workflow from there, whatever
+      branch the work is on — on a branch the API answers 204 and nothing
+      happens. Both workflow files are on `main`; the build branch is passed
+      as an input.
+- [x] The repository secrets below (2026-12-17). Thirteen set, read from
+      `.env.local` and `~/.ssh/buildon_hostinger`. **`NEXT_PUBLIC_API_URL` was
+      deliberately left unset**: the value in `.env.local` is
+      `http://localhost:4000`, and inlined into the bundle it would send every
+      visitor's browser to their own machine. Unset, `api.ts` and the enquiry
+      form both build relative `/api/…` URLs, which is what same-origin on
+      Hostinger wants.
+- [x] `npm ci` had to be able to read the lockfile (2026-12-17). It could not:
+      written here by npm 11, installed on the runner by npm 10, which demands
+      eight wasm-fallback entries npm 11 leaves out. Lock regenerated with
+      `npx npm@10`.
 - [x] `.htaccess` (2026-12-16) — the rewrite that makes every page past the
       home page work had a `!-d` condition, and every route in a Next export is
       also a directory, so it skipped the whole site. Apache would have
       answered 403 everywhere but `/`. Fixed, and the deploy now sends the file
       only when the server has none, because hPanel writes the Node app's
       routing into the same file. See section 8 of HOSTINGER-SETUP.md.
-- [ ] One `dry_run` from the Actions tab, to read the deletion list before
-      `--delete` meets a real `public_html`. The excludes protect `uploads/`,
-      `.htaccess`, `.well-known/` and `cgi-bin/`; that list is the only thing
-      between `--delete` and every uploaded photograph, and it has not been run
-      against the real server.
+- [x] One `dry_run` (2026-12-17, run 49989777939). 3,451 files to send, 514
+      directories to create, and **one deletion: `default.php`**, Hostinger's
+      placeholder. `uploads/` did not appear in the list at all — the exclude
+      held. That list was the only thing between `--delete` and every uploaded
+      photograph.
+- [x] The deploy itself (2026-12-17, run 49991050849). 3,459 files on the
+      server afterwards: 3,451 sent plus the 8 under `uploads/`. `.htaccess`
+      landed on its own because the server had none.
+
+      It took three runs, and the two failures are worth keeping:
+
+      The first never reached the build — `npm ci` refused the lockfile, as
+      above. The second built and then **refused to ship**, which is the guard
+      chain doing its job: the runner could not reach the database, `db-pull
+      --soft` warned and built from the committed `content/*.json`, and
+      `i18n-pages` then found no translation cache and failed rather than
+      publish `out/mr` and `out/hi` in English. A stale, half-English site did
+      not go out.
+
+      It also said nothing about why, which cost an hour: `Could not read
+      content —` and then an empty line. Node throws an `AggregateError` when
+      a host's IPv6 and IPv4 addresses both fail, and its own message is the
+      empty string. Fixed in `scripts/lib/why.mjs`. The hour went on an IP
+      allowlist that does not exist — the account is granted at `@%`.
+- [x] The Node app (2026-12-17). Not in hPanel: the host is LiteSpeed on
+      CloudLinux, where a Node process started by hand cannot be reached even
+      by itself, and `cloudlinux-selector` has no panel API to talk to from the
+      shell. LiteSpeed reads Passenger directives out of `.htaccess` and starts
+      the app itself. `/api/health` answers `{"ok":true}`. See section 2 of
+      HOSTINGER-SETUP.md.
+- [ ] **A deploy does not update `api/`.** The workflow sends `out/` and
+      nothing else, so an API change goes out by hand today. Worth wiring into
+      the workflow; not done, and not done silently.
 - [ ] Set `build_hook` to
       `https://api.github.com/repos/<owner>/<repo>/dispatches` and
       `BUILD_HOOK_TOKEN` to a PAT with `repo` scope. The Team screen's Publish

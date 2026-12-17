@@ -4,11 +4,15 @@
 #
 # THE NODE APP'S OWN RULES LIVE HERE TOO, AND ARE NOT IN THIS FILE
 #
-# hPanel writes the directives that route /api to the Node app into the
-# public_html .htaccess -- the same file this one becomes. They are the
-# server's, not the repository's: they name an absolute path to a Node binary
-# and an application root, both of which belong to the account rather than to
-# the code.
+# The directives that route /api to the Node app live in the public_html
+# .htaccess -- the same file this one becomes. They are the server's, not the
+# repository's: they name an absolute path to a Node binary and an application
+# root, both of which belong to the account rather than to the code.
+#
+# They were added by hand on 2026-12-17, above these rules. Not by hPanel,
+# which was the plan when this comment was first written: the host runs
+# LiteSpeed on CloudLinux, where a Node process started any other way cannot be
+# reached at all -- see docs/HOSTINGER-SETUP.md section 2.
 #
 # So a deploy must never overwrite an .htaccess that already has them. It does
 # not: the workflow sends this file only when there is none (--ignore-existing)

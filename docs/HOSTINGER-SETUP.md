@@ -91,21 +91,121 @@ message in this whole area that tells you exactly what to do.
 
 ---
 
-## 2. The Node app
+## 2. The Node app — DONE (2026-12-17)
 
-hPanel → **Advanced → Node.js** (Business plan; up to five apps, we use one).
+Set up by hand over SSH, not in hPanel. What is written below is what is on the
+server, checked by asking it.
 
-| Field | Value |
+The static site stays where it is. `out/` goes to `public_html` as before and
+the Node app answers only under `/api`. Nothing about how the pages are built
+or served changes — the site is still a static export, and that is still the
+reason it survives a database outage.
+
+### What the host turned out to be
+
+Not Apache. `/usr/local/lsws` exists, so the host runs **LiteSpeed**, on
+CloudLinux. Three things follow, and the first two are why this section is not
+a list of hPanel fields:
+
+**A Node process started by hand cannot be reached. By anything, including
+itself.** This account is inside a CloudLinux LVE, and a connection to its own
+loopback port is refused:
+
+```
+node -e 'http.createServer(...).listen(4123, "127.0.0.1", () =>
+           fetch("http://127.0.0.1:4123/"))'
+  bound {"address":"127.0.0.1","port":4123}
+  self-connect FAILED ECONNREFUSED
+```
+
+A unix socket in the same test answered. So the app has to be started by the
+web server, which talks to it over one — there is no `node server.js &` and a
+proxy to a port, and nothing about that is a setting to be found.
+
+**`cloudlinux-selector` does not work from the shell here.** It is installed,
+and every call answers:
+
+```
+Something is wrong with integration script:
+  `[Errno 2] No such file or directory: '/etc/cl.cpapi/domains.py'`
+```
+
+hPanel drives Node apps through its own API rather than through that tool, so
+the tool has nothing to talk to.
+
+**LiteSpeed reads Passenger directives out of `.htaccess`** and starts the app
+itself. That is the way in, it needs no panel, and it is what is in place.
+
+### What is on the server
+
+```
+~/api/                  the API, copied from the repository's api/
+    server.js           startup file
+    .env                chmod 600 — database password, signing secret
+    node_modules/        bcryptjs and mysql2, installed with the host's npm
+    tmp/restart.txt      touch it to restart the app
+    stderr.log           where the app's own errors go
+```
+
+Node is `/opt/alt/alt-nodejs20/root/usr/bin/node` — v20.20.2, which satisfies
+`api/package.json`'s `engines: node >=20`. Installed with that copy's npm
+(10.8.2), not the repository's lockfile: the API has its own `package.json`
+with two dependencies and no lock, so there is nothing to keep in step.
+
+And at the top of `public_html/.htaccess`, above the rewrite rules:
+
+```apache
+PassengerAppRoot "/home/u457310677/api"
+PassengerBaseURI "/api"
+PassengerNodejs "/opt/alt/alt-nodejs20/root/usr/bin/node"
+PassengerAppType node
+PassengerStartupFile server.js
+```
+
+Two things about that block worth knowing before touching it.
+
+`PORT` is never read. Passenger patches `listen()` and hands the app its own
+socket — the test app printed `PORT=unset` and answered anyway. `api/server.js`
+reads `env.PORT ?? 3000`, which is right for a local run and ignored here.
+
+The path arrives with `/api` still on the front. The test app, mounted at
+`/apitest`, was asked for `/apitest/` and saw `/apitest/`. So `server.js` keeps
+routing on `"GET /api/health"` and nothing strips a prefix.
+
+### Restarting it after a code change
+
+```
+touch ~/api/tmp/restart.txt
+```
+
+The next request starts a new process. Checked: the pid changed and
+`/api/health` kept answering through it.
+
+### A deploy does not update the API
+
+The workflow sends `out/` and nothing else, so changing anything under `api/`
+in the repository does not change what is running. Until that is wired up, a
+change goes out by hand:
+
+```
+tar -cz --exclude=node_modules --exclude=.env -C api . |
+  ssh -p 65002 -i ~/.ssh/buildon_hostinger u457310677@<host>     'tar -xz -C ~/api && touch ~/api/tmp/restart.txt'
+```
+
+`--exclude=.env` matters: the server's `.env` is not the development one and
+must not be overwritten by it.
+
+### Checked after setting it up
+
+| | |
 |---|---|
-| Node version | 20 or newer |
-| Application root | `api` |
-| Application URL | `buildon.co.in/api` |
-| Startup file | `server.js` |
-
-The static site stays where it is. `out/` is uploaded to `public_html` as
-today, and the Node app answers only under `/api`. Nothing about how the pages
-are built or served changes — the site is still a static export, and that is
-still the reason it survives a database outage.
+| `/api/health` | `{"ok":true}` — the app reached the database |
+| `/api/public/branches` | the three real rows |
+| `/api/leads` without a session | `401 {"error":"Please sign in."}` |
+| `/api/auth/login` with a wrong password | `401 That email and password do not match.` |
+| a plain form POST to `/api/public/enquiries` | `303` to `/mr/enquiry-received`, row written with `place_id` 8 resolved from the branch name, removed again by id |
+| `/`, `/about-us`, `/mr/contact-us` | `200` — the rewrite rules still work under the new block |
+| `/uploads/media/…` | `200 image/webp` |
 
 ---
 
@@ -115,16 +215,21 @@ The CVs and the admin's uploads come out of Supabase Storage and onto the
 server's own disk.
 
 ```
-/home/u123456789/uploads/
-    media/           what the admin uploads through the pickers
-    applications/    the CVs
+~/uploads/applications/          the CVs          UPLOADS_DIR=~/uploads
+~/domains/<site>/public_html/uploads/media/       MEDIA_DIR=…/uploads/media
 ```
 
-**Outside `public_html`.** The CVs are private — somebody's name, phone number
-and résumé — and anything under `public_html` is a URL away from being public.
-The API reads them and decides who may see them; the web server never serves
-that directory. `media/` could be public and is kept beside it so one path
-setting covers both.
+**Two folders, in two places, and the split is the point.** An earlier version
+of this section put both under `~/uploads`, which would have left every
+uploaded image unreachable: the API answers an upload with the URL
+`/uploads/media/<folder>/<name>` and nothing serves that unless the file is
+under `public_html`. So `media/` is inside it, and is served by the web server
+like any other file.
+
+The CVs are not, and must not be. Somebody's name, phone number and résumé is
+a URL away from being public under `public_html`. They stay in `~/uploads`,
+outside it, and the only way to one is `GET /api/applications/:id/cv`, which
+checks who is asking first.
 
 `UPLOADS_DIR` is the absolute path to that folder.
 
@@ -321,10 +426,11 @@ from 403 to the right file; `/about-us/__next._full.txt`, `/favicon.ico` and
 
 Both of us, which is why the deploy treats it carefully.
 
-hPanel writes the directives that route `/api` to the Node app into the
-`public_html` `.htaccess` -- the same file. They name an absolute path to a
-Node binary and an application root, so they belong to the account, not the
-repository.
+The directives that route `/api` to the Node app live in the `public_html`
+`.htaccess` -- the same file. They name an absolute path to a Node binary and
+an application root, so they belong to the account, not the repository. They
+were put there by hand (section 2); the expectation when this was written was
+that hPanel would write them, which is not how it went.
 
 So the deploy:
 
@@ -337,10 +443,14 @@ So the deploy:
   refuses to serve anything beginning `.ht`, so that copy is not readable from
   the web.
 
-**The one manual step.** If the Node app was set up before the first deploy,
-`public_html/.htaccess` already exists and ours will not be sent. Open it,
-and paste the contents of `.htaccess-site` below the Passenger block. Do it
-once; after that the two coexist.
+**Which way round it actually happened.** The first deploy ran against an
+empty `public_html`, so our rules landed on their own, and the Passenger block
+was added above them afterwards. That is the easier order of the two, and the
+reason for it: `/api` cannot answer before the site is there anyway, and doing
+it this way meant no file had to be merged by hand.
+
+The previous copy is kept at `~/htaccess.before-node-app` -- outside
+`public_html`, where the deploy's `--delete` cannot reach it.
 
 If `/api` stops answering after a deploy, that block has gone and needs putting
 back. If every page but the home page 404s or 403s, the rules below it have.
