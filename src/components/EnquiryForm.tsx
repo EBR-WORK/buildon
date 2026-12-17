@@ -16,7 +16,6 @@ import { lookupPlace, warmPlace } from "@/lib/geo";
 import { usePathname } from "next/navigation";
 import { getDictionary } from "@/lib/i18n";
 import { localeOf } from "@/lib/i18n/config";
-import { ENQUIRY_FORM } from "./NetlifyForms";
 import { ArrowIcon, ChevronDownIcon } from "./icons";
 
 type Errors = Partial<Record<"name" | "email" | "phone" | "message", string>>;
@@ -257,7 +256,6 @@ export default function EnquiryForm({
       return;
     }
 
-    data.set("form-name", ENQUIRY_FORM);
     const origin = source ?? "Page form";
     data.set("source", origin);
     data.set("page", window.location.pathname);
@@ -382,7 +380,6 @@ export default function EnquiryForm({
    */
   return (
     <form
-      name={ENQUIRY_FORM}
       method="POST"
       /**
        * Where the browser posts when our own code does not.
@@ -410,11 +407,6 @@ export default function EnquiryForm({
       noValidate
       className={className}
     >
-      {/* Netlify matched this to the hidden definition in NetlifyForms.tsx.
-          Nothing reads it now — the action above is where a plain submit
-          goes — and it is left in place rather than removed in the same
-          change that fixes the path it belonged to. */}
-      <input type="hidden" name="form-name" value={ENQUIRY_FORM} />
       {/* So the 303 lands on the thank-you page in the language being read.
           The server checks it against the four it knows rather than trusting
           it: a value off a form that reaches a Location header unchecked is
