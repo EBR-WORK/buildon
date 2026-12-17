@@ -58,8 +58,26 @@ export function db(env = settings()) {
     database: env.DB_NAME,
     waitForConnections: true,
     /* Small on purpose: shared hosting counts connections per account, and
-       the whole panel is a handful of people clicking. */
+       the whole panel is a handful of people clicking. 500 an hour is the
+       cap, counted across the API, every build and every script. */
     connectionLimit: 5,
+    /* Under the server's `wait_timeout`, which is 20 seconds here.
+    
+       Left at mysql2's default of 60 the server closes an idle connection
+       first and the pool does not know: the next query is handed a socket the
+       other end has already hung up on, and the panel answers 500 with
+    
+         Error: read ECONNRESET  at one (api/lib/db.js)
+    
+       for one request and then works again. Intermittent, unreproducible on
+       a busy panel, and entirely explained by how long nobody clicked.
+    
+       Ten seconds means ours is always the side that decides. */
+    idleTimeout: 10_000,
+    /* One idle connection kept, not five. The panel is a handful of people:
+       five idle sockets is four more chances to hold a dead one, and the
+       pool opens another the moment it genuinely needs it. */
+    maxIdle: 1,
     /* Dates come back as Date objects in the server's zone otherwise. The
        schema stores UTC, so they are read as UTC and converted at the edge. */
     timezone: "Z",
