@@ -28,6 +28,7 @@ import { writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import mysql from "mysql2/promise";
+import { why } from "./why.mjs";
 
 const OUT = "content";
 export const SECTIONS = ["home", "products", "projects", "blog", "faq", "career"];
@@ -134,7 +135,7 @@ async function readMysql(db, onlyIfChanged) {
       })),
     };
   } catch (error) {
-    return { ok: false, reason: `Could not read content — ${error.message}`, rows: [] };
+    return { ok: false, reason: `Could not read content — ${why(error)}`, rows: [] };
   } finally {
     /* Always, including after a parse error. A build script that leaves a
        connection open holds the process up for the pool's idle timeout. */
@@ -153,7 +154,7 @@ async function readSupabase(url, key, onlyIfChanged) {
   if (onlyIfChanged && seen.size > 0) {
     const stamps = await supabase.from("content").select("key, updated_at");
     if (stamps.error) {
-      return { ok: false, reason: `Could not read content — ${stamps.error.message}`, rows: [] };
+      return { ok: false, reason: `Could not read content — ${why(stamps.error)}`, rows: [] };
     }
     const moved = (stamps.data ?? []).some(
       (row) => seen.get(row.key) !== stampOf(row.updated_at),
@@ -163,7 +164,7 @@ async function readSupabase(url, key, onlyIfChanged) {
   }
 
   const { data, error } = await supabase.from("content").select("key, data, updated_at");
-  if (error) return { ok: false, reason: `Could not read content — ${error.message}`, rows: [] };
+  if (error) return { ok: false, reason: `Could not read content — ${why(error)}`, rows: [] };
 
   return {
     ok: true,

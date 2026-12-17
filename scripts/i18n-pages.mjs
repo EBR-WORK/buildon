@@ -23,6 +23,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { cacheStore } from "./lib/cache-db.mjs";
+import { why } from "./lib/why.mjs";
 import {
   alternates,
   apply,
@@ -334,7 +335,7 @@ async function readCache() {
   try {
     rows = await store.read();
   } catch (error) {
-    stop(error.message);
+    stop(why(error));
   }
 
   for (const row of rows) {

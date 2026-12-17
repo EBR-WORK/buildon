@@ -21,6 +21,7 @@
 
 import { readFileSync, existsSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
+import { why } from "./lib/why.mjs";
 
 const BUCKET = process.env.NEXT_PUBLIC_SUPABASE_BUCKET || "media";
 const FOLDERS = ["video", "uploads", "blog", "products", "projects", "career", "brand"];
@@ -79,7 +80,7 @@ function pathsIn(value, found = new Set()) {
 
 const { data: rows, error: rowsError } = await supabase.from("content").select("data");
 if (rowsError) {
-  console.error(`x  Could not read content — ${rowsError.message}`);
+  console.error(`x  Could not read content — ${why(rowsError)}`);
   process.exit(1);
 }
 
