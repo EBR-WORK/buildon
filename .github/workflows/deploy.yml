@@ -1,0 +1,223 @@
+# Build the site and put it on the server.
+#
+# This is what replaced the Netlify build hook. Netlify built from the repo and
+# served the result; now the repo is the same and the server is Hostinger, so
+# somebody has to do the building. It is not the server: `next build` for five
+# languages wants more memory and more minutes than shared hosting gives, and a
+# build that gets killed half way leaves public_html half written.
+#
+# So GitHub builds, and ships the finished `out/` over SSH. The server only
+# ever receives files it can serve.
+#
+# WHO ASKS FOR THIS
+#
+#   a content save      The panel asks, through `build_hook` in settings. See
+#                       api/lib/publish.js -- it holds the ten-minute cooldown
+#                       that stops an editing session becoming a build per
+#                       save.
+#   the Actions tab     By hand, when somebody wants one now.
+#
+# THE BRANCH TRAP
+#
+# `repository_dispatch` always runs the workflow file from the repository's
+# DEFAULT branch, whatever branch the work is on. Two things follow, and both
+# have bitten projects shaped like this one:
+#
+#   1. This file has to exist on the default branch to be triggerable at all.
+#      On a branch it is invisible to the API, and the dispatch answers 204 as
+#      though it worked.
+#   2. The checkout below must name the branch to BUILD, because the default
+#      branch here is 131 commits behind the one that deploys. Left implicit it
+#      would quietly publish a months-old site.
+#
+# So the branch is explicit, overridable per dispatch, and never inferred.
+
+name: Deploy
+
+on:
+  repository_dispatch:
+    types: [content-changed]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to build"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "List what would change, send nothing"
+        required: false
+        type: boolean
+        default: false
+  # Called by another workflow in this repository -- the translation job, which
+  # decides there is a backlog and wants a build.
+  #
+  # `workflow_call` rather than dispatching this one over the API, because a
+  # workflow dispatched with GITHUB_TOKEN does not run. GitHub refuses it on
+  # purpose, to stop a workflow triggering itself for ever, and the refusal is
+  # silent: the API answers 204 and no run appears. The alternative is a
+  # personal access token kept as a secret, to call a workflow sitting in the
+  # same repository.
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+
+# One deploy at a time, and let a newer one win. A burst of saves inside the
+# cooldown already collapses to one request; this covers the rest -- two builds
+# rsyncing into public_html at once would interleave two different sites.
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+jobs:
+  build-and-ship:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Which branch
+        id: which
+        env:
+          FROM_DISPATCH: ${{ github.event.client_payload.ref }}
+          # `inputs`, not `github.event.inputs`: it carries both the hand-run
+          # and the called case, and declared types arrive as themselves
+          # rather than as strings.
+          FROM_INPUT: ${{ inputs.ref }}
+          FALLBACK: ${{ vars.DEPLOY_BRANCH }}
+        run: |
+          ref="${FROM_DISPATCH:-${FROM_INPUT:-${FALLBACK:-stagging}}}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Building $ref"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.which.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build
+        env:
+          # db-pull reads these and writes content/*.json. All four or none:
+          # half a connection falls back to Supabase, which during the
+          # migration is a different database with different content.
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          # Inlined into the client bundle by Next, which is what the prefix
+          # means. The admin panel still talks to Supabase for the parts that
+          # have not moved yet, so these stay until it does not.
+          NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_SUPABASE_BUCKET: ${{ secrets.NEXT_PUBLIC_SUPABASE_BUCKET }}
+          # The build ends with i18n-pages, which translates whatever is new
+          # and then writes down how much is left. Without a key it applies the
+          # cache, warns, and carries on -- which reads as a successful deploy
+          # while the backlog never shrinks and the daily job rebuilds for ever
+          # to discover the same number.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          AZURE_TRANSLATOR_REGION: ${{ secrets.AZURE_TRANSLATOR_REGION }}
+        run: npm run build
+
+      - name: Did it build anything
+        run: |
+          # A static export with no index.html is a failed build that exited 0,
+          # and rsyncing it would take the site down. Cheaper to notice here.
+          test -f out/index.html || { echo "out/index.html is missing -- refusing to deploy."; exit 1; }
+          test -f out/.htaccess || { echo "out/.htaccess is missing -- every page but the home page would 404."; exit 1; }
+          echo "out/ has $(find out -type f | wc -l) files."
+
+          # A copy under a name the main rsync will carry, so the current rules
+          # are always ON the server even when the live .htaccess is left alone
+          # below. Apache refuses to serve anything starting ".ht", so this is
+          # not readable from the web.
+          cp out/.htaccess out/.htaccess-site
+
+      - name: Ship it
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          # Declared `type: boolean`, so this is a real boolean. Read off
+          # `github.event.inputs` it would be the STRING "false" on an ordinary
+          # run -- which is truthy in a GitHub expression, and would have made
+          # every deploy a dry run that reported success.
+          DRY: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_PORT SSH_USER SSH_KEY DEPLOY_PATH; do
+            if [ -z "${!name}" ]; then
+              echo "$name is not set -- add it in Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+          done
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          # The host's own key, asked for rather than ignored. Turning host
+          # checking off would make this deploy indifferent to who answers.
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # --delete, so a page that was renamed stops being served. The
+          # excludes are what must survive it, and getting this list wrong
+          # deletes real things:
+          #
+          #   uploads/     every image and video the panel has ever uploaded.
+          #                They live under public_html and are not in out/.
+          #   .htaccess    routes /api to the Node app and gives the static
+          #                export its clean URLs. Without it the site 404s.
+          #   .well-known/ the certificate's proof of ownership.
+          #   cgi-bin/     the host's, not ours.
+          # --itemize-changes, so the log names every file sent and every file
+          # deleted. The excludes above are the only thing standing between
+          # --delete and someone's uploaded photographs, and a deploy that
+          # merely says "done" gives nobody a way to check them.
+          #
+          # Run this once with dry_run on from the Actions tab before trusting
+          # it with a real public_html: the first run is the one where a wrong
+          # exclude is still reversible.
+          rsync -az --delete --itemize-changes ${DRY:+--dry-run} \
+            --exclude='/uploads/' \
+            --exclude='/.htaccess' \
+            --exclude='/.well-known/' \
+            --exclude='/cgi-bin/' \
+            -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
+            out/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+          # .htaccess, only if the server has none.
+          #
+          # It is excluded above because hPanel writes the Node app's routing
+          # into it, and a deploy that replaced that block would take /api down
+          # -- while a deploy that never sent the file at all leaves every page
+          # past the home page 404ing, because a Next static export writes
+          # /about-us as about-us.html and Apache does not try the .html
+          # sibling on its own.
+          #
+          # --ignore-existing is both: the first deploy to a server with no
+          # .htaccess lands the rules, and every deploy after that leaves
+          # whatever is there alone. The .htaccess-site copy above is how a
+          # later change to the rules reaches somebody who has merged by hand.
+          rsync -az --itemize-changes ${DRY:+--dry-run} --ignore-existing \
+            -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
+            out/.htaccess "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+          if [ -n "${DRY:-}" ]; then
+            echo "Dry run -- nothing was sent. Check the deletions above."
+          else
+            echo "Deployed $(date -u +%FT%TZ)."
+          fi

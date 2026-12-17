@@ -1,0 +1,97 @@
+# Finish the translation backlog without anyone remembering to.
+#
+# The Gemini free tier allows 20 requests a day PER MODEL, which is why there
+# are three in the chain rather than one -- the quota is per project per model,
+# so another model multiplies it and another key does not. A site this size
+# needs more than that the first time, and a day of heavy editing can need more
+# again, so a run can end with strings still untranslated. Those strings are
+# not lost: the cache is keyed by the English sentence, so the next build
+# carries on exactly where the last one stopped.
+#
+# "The next build" was the problem. A build happens when somebody saves
+# content, so a backlog would sit there until somebody happened to edit
+# something — and the person who would notice (a Marathi-speaking visitor
+# reading an English paragraph) is not the person who can fix it.
+#
+# This closes that loop: once a day, shortly after the quota resets, check
+# whether anything is still untranslated and start a build if it is. The build
+# translates what it can and deploys. Repeat until the backlog is gone, then
+# stop doing anything.
+#
+# WHY IT CHECKS FIRST
+#
+# A build here takes a few minutes and the month's Actions allowance is finite.
+# Rebuilding every morning to discover there is nothing to do would spend a
+# large part of it producing identical output. The check costs one HTTPS
+# request.
+#
+# WHAT CHANGED WITH THE MOVE OFF NETLIFY
+#
+# This used to post to a Netlify build hook, and Netlify built and served the
+# result. There is no such hook now: the build is .github/workflows/deploy.yml,
+# which builds and rsyncs to Hostinger. So this calls that, and the count it
+# reads comes from our own API rather than Supabase's REST.
+#
+# It stayed a GitHub Action rather than becoming a cron on the server, which is
+# what the migration plan said. The translating happens inside the build, and
+# the build is here -- so a server cron would have had one job, which is to ask
+# GitHub to do what this already asks it to do, with one more machine in the
+# way of a daily job nobody watches.
+
+name: Translate backlog
+
+on:
+  schedule:
+    # 08:30 UTC = 14:00 IST.
+    #
+    # This was 00:30 UTC, on the assumption that the Gemini day turns over at
+    # UTC midnight. It does not: Google resets requests-per-day at midnight
+    # PACIFIC time, which is 07:00 UTC on daylight time and 08:00 UTC on
+    # standard time. So the job fired six and a half hours BEFORE the quota
+    # came back, spent a build finding the same exhausted quota, and deployed
+    # the same pages again.
+    #
+    # Measured, not assumed: a run at 06:30 UTC got one request through and was
+    # told "retry in 1h", which puts the boundary at 07:00 UTC.
+    #
+    # 08:30 clears both, so the time does not need revisiting twice a year when
+    # American clocks move.
+    - cron: "30 8 * * *"
+  # So it can be run by hand from the Actions tab without waiting for tomorrow.
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      pending: ${{ steps.backlog.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Is anything still untranslated?
+        id: backlog
+        env:
+          # Our own API, which reads the count the last build recorded. No
+          # database credentials: this step runs before `npm ci`, and it needs
+          # exactly one number.
+          API_URL: ${{ secrets.API_URL }}
+          API_SERVICE_TOKEN: ${{ secrets.API_SERVICE_TOKEN }}
+        run: node .github/scripts/translation-backlog.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Nothing to do
+        if: steps.backlog.outputs.pending == '0'
+        run: echo "Everything is translated. No build needed."
+
+  build:
+    needs: check
+    if: needs.check.outputs.pending != '0'
+    # The same workflow a content save triggers, so there is one way to build
+    # and deploy this site rather than two that have to be kept in step.
+    uses: ./.github/workflows/deploy.yml
+    # The deploy needs the database and SSH secrets; listing them again here
+    # would be a second place to forget one.
+    secrets: inherit
