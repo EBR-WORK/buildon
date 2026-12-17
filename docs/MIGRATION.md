@@ -397,10 +397,13 @@ accepts these two messages is the one thing only `MAIL_WEBAPP_URL` can settle.
       kills every outstanding link in an inbox.
 - [x] Mail retries three times, widening. Odoo deliberately does not — a retry
       puts the same lead in the CRM twice, and nothing there deduplicates.
-- [ ] `ODOO_WEBHOOK_URL`, `MAIL_WEBAPP_URL`, `MAIL_WEBAPP_SECRET`, `MAIL_TO`,
+- [x] `ODOO_WEBHOOK_URL`, `MAIL_WEBAPP_URL`, `MAIL_WEBAPP_SECRET`, `MAIL_TO`,
       `PANEL_URL` — from Supabase → Edge Functions → Secrets. **Until these are
       in `.env.local` nothing is sent**, and each path says so in the log
-      rather than failing quietly.
+      rather than failing quietly. Set on 2026-12-17, in `.env.local` and in
+      `~/api/.env` on the server. Mail is proved from both ends; the Odoo URL
+      is not, because the only way to prove it is to put a lead in the live
+      CRM.
 
 ### 8. Auto-publish — DEPLOYING, HOOK NOT YET SET (2026-12-17)
 
