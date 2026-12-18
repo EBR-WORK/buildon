@@ -69,12 +69,14 @@ on:
         type: boolean
         default: false
 
-# One deploy at a time, and let a newer one win. A burst of saves inside the
-# cooldown already collapses to one request; this covers the rest -- two builds
-# rsyncing into public_html at once would interleave two different sites.
+# One deploy at a time, and none is cut short. A save that arrives while a
+# deploy runs waits behind it; GitHub keeps only the newest waiting run, and it
+# reads the content when it starts, so every save goes live in the next build.
+# Cancelling instead could stop a run half way through rsync and leave
+# public_html as a mix of two sites -- and two at once would interleave them.
 concurrency:
   group: deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-ship:
