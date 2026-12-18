@@ -69,12 +69,14 @@ on:
         type: boolean
         default: false
 
-# One deploy at a time, and let a newer one win. A burst of saves inside the
-# cooldown already collapses to one request; this covers the rest -- two builds
-# rsyncing into public_html at once would interleave two different sites.
+# One deploy at a time, and none is cut short. A save that arrives while a
+# deploy runs waits behind it; GitHub keeps only the newest waiting run, and it
+# reads the content when it starts, so every save goes live in the next build.
+# Cancelling instead could stop a run half way through rsync and leave
+# public_html as a mix of two sites -- and two at once would interleave them.
 concurrency:
   group: deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-ship:
@@ -164,6 +166,54 @@ jobs:
 
           echo "Every required secret is set."
 
+      - name: A way through to the database
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+        run: |
+          set -euo pipefail
+          # WHY A TUNNEL
+          #
+          # The build reads the content out of MySQL, and MySQL sits behind the
+          # host's own firewall: a connection from an address not on its list is
+          # dropped rather than refused, so it arrives here as ETIMEDOUT after a
+          # long wait. A GitHub runner gets a different address on every run, so
+          # no list can ever have it on it.
+          #
+          # The alternative was opening the database to every address on the
+          # internet with the password as the only gate. This keeps it shut: the
+          # way in stays the server, which we already reach by ssh to deploy,
+          # and the forwarded port lives for the length of this job and nowhere
+          # else.
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # -f -N: go to the background, run no command, just forward. 13306
+          # rather than 3306 so nothing here can quietly talk to a local MySQL
+          # instead and look like it worked.
+          #
+          # ExitOnForwardFailure is what makes this honest: without it ssh
+          # reports success when the forward failed, and the build then spends
+          # its minutes timing out against a port with nothing behind it.
+          ssh -f -N \
+            -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
+            -p "$SSH_PORT" -i ~/.ssh/deploy \
+            -L 13306:"$DB_HOST":3306 \
+            "$SSH_USER@$SSH_HOST"
+
+          # Proved, not assumed. Bash opens the socket itself; if nothing is
+          # listening this fails here, naming the tunnel, instead of failing
+          # later inside a build step that will blame the database.
+          timeout 10 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/13306' \
+            || { echo "The tunnel is not carrying anything on 13306."; exit 1; }
+          echo "The database is reachable on 127.0.0.1:13306."
+
       - run: npm ci
 
       - name: Build
@@ -171,7 +221,13 @@ jobs:
           # db-pull reads these and writes content/*.json. All four or none:
           # half a connection falls back to Supabase, which during the
           # migration is a different database with different content.
-          DB_HOST: ${{ secrets.DB_HOST }}
+          #
+          # Not secrets.DB_HOST: the step above forwarded the database to a
+          # local port, and this is that tunnel's end. Only the host and port
+          # differ -- the name, user and password are the same values, because
+          # it is the same database.
+          DB_HOST: 127.0.0.1
+          DB_PORT: 13306
           DB_NAME: ${{ secrets.DB_NAME }}
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASS: ${{ secrets.DB_PASS }}
@@ -277,3 +333,81 @@ jobs:
           else
             echo "Deployed $(date -u +%FT%TZ)."
           fi
+
+      - name: Ship the API
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          # Where the Node app lives. Deliberately not under DEPLOY_PATH: that
+          # is public_html, and the API's source and its .env must not be
+          # reachable from the web. A relative path lands in the home
+          # directory, which is where it is.
+          API_PATH: ${{ secrets.API_PATH || 'api' }}
+          DRY: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          set -euo pipefail
+          # The key was written by the step above. This one only ever runs
+          # after it, so there is nothing to set up again.
+
+          # WHY THIS STEP EXISTS
+          #
+          # It did not, at first. The deploy sent `out/` and nothing else, so
+          # every change under api/ went out by hand over ssh -- and a change
+          # that goes out by hand is a change that gets forgotten. The
+          # connection-pool fix sat in the repository, deployed, and running
+          # nowhere, which is the worst of the three states to be in.
+          #
+          # WHAT MUST SURVIVE --delete
+          #
+          #   .env           the server's own, holding the live credentials.
+          #                  It is gitignored, so it is NOT among the files we
+          #                  send: without this exclude --delete removes it,
+          #                  and the app loses its way to the database.
+          #   node_modules/  installed on the server, for the server's node.
+          #   package-lock.json  written by that install. api/ in the
+          #                  repository has no lock of its own.
+          #   tmp/           Passenger's restart file lives here.
+          #   *.log          the app's own stderr, which is the only record
+          #                  there is of what it did.
+          rsync -az --delete --itemize-changes ${DRY:+--dry-run} \
+            --exclude='/.env' \
+            --exclude='/node_modules/' \
+            --exclude='/package-lock.json' \
+            --exclude='/.deployed-package.json' \
+            --exclude='/tmp/' \
+            --exclude='*.log' \
+            -e "ssh -p $SSH_PORT -i ~/.ssh/deploy" \
+            api/ "$SSH_USER@$SSH_HOST:$API_PATH/"
+
+          if [ -n "${DRY:-}" ]; then
+            echo "Dry run -- the API was not sent, and not restarted."
+            exit 0
+          fi
+
+          # Dependencies, and only when they changed. `npm install` on shared
+          # hosting is slow and spends the account's resources, and api/ has
+          # no lock in the repository to run `npm ci` against -- so the last
+          # package.json that was installed is kept beside it and compared.
+          #
+          # The node path must match PassengerNodejs in public_html/.htaccess
+          # exactly. Installing native modules under one version and running
+          # them under another is how mysql2 starts failing at runtime with
+          # nothing in the deploy log to show for it.
+          ssh -p "$SSH_PORT" -i ~/.ssh/deploy "$SSH_USER@$SSH_HOST" \
+            "API_PATH='$API_PATH' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$HOME/$API_PATH"
+          if ! cmp -s package.json .deployed-package.json; then
+            echo "api dependencies changed -- installing"
+            PATH="/opt/alt/alt-nodejs20/root/usr/bin:$PATH" npm install --omit=dev --no-audit --no-fund
+            cp package.json .deployed-package.json
+          else
+            echo "api dependencies unchanged -- nothing to install"
+          fi
+          # Passenger watches this file. Touching it makes the NEXT request
+          # start a new process; it does not kill the one serving now.
+          mkdir -p tmp && touch tmp/restart.txt
+          echo "api restarted"
+          REMOTE
+
